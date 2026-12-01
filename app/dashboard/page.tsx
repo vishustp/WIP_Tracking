@@ -6,11 +6,13 @@ import DashboardClient from '@/components/dashboard/DashboardClient';
 import { mtFromMtr, extractPcsFromRemarks, isStockOrHollowBankOrder, isHollowBankOrder } from '@/lib/productionUtils';
 import { buildCampaignHierarchyMaps } from '@/lib/campaignWipUtils';
 import { computeAgingReportRows } from '@/lib/reports/agingReportHelper';
+import { getQueueCacheGeneration } from '@/lib/cache/queueCache';
 
 export const dynamic = 'force-dynamic';
 
 interface DashboardCachePayload {
   timestamp: number;
+  generation: number;
   props: {
     kpi: any;
     wip: any[];
@@ -54,7 +56,12 @@ async function fetchAllDashboardProductionLogs(client: any): Promise<{ data: any
 }
 
 export default async function Dashboard() {
-  if (dashboardCache && (Date.now() - dashboardCache.timestamp) < DASHBOARD_CACHE_TTL_MS) {
+  const currentGen = getQueueCacheGeneration();
+  if (
+    dashboardCache &&
+    dashboardCache.generation === currentGen &&
+    (Date.now() - dashboardCache.timestamp) < DASHBOARD_CACHE_TTL_MS
+  ) {
     return <DashboardClient {...dashboardCache.props} />;
   }
 
@@ -703,6 +710,7 @@ export default async function Dashboard() {
 
     dashboardCache = {
       timestamp: Date.now(),
+      generation: getQueueCacheGeneration(),
       props: {
         kpi,
         wip: calculatedWip,

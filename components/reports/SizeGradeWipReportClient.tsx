@@ -927,8 +927,8 @@ export default function SizeGradeWipReportClient() {
       if (isHollowBankOrder(r)) return false;
       // Must have positive physical inventory
       if (Number(r.current_wip_pcs || 0) <= 0 && Number(r.current_wip || 0) <= 0) return false;
-      // Completed orders with 0 balance cannot have active upstream physical WIP (eliminate ghost rows across all stages including historical rolling)
-      if ((r.order_status || '').toLowerCase() === 'completed' && Number(r.balance_qty_pcs ?? 0) === 0 && r.stage_code !== 'FINISHING') return false;
+      // Completed orders with 0 balance cannot have active upstream physical WIP (eliminate ghost rows across all stages except FINISHING, VDI, and VDI_SALVAGE)
+      if ((r.order_status || '').toLowerCase() === 'completed' && Number(r.balance_qty_pcs ?? 0) === 0 && r.stage_code !== 'FINISHING' && r.stage_code !== 'VDI_SALVAGE' && r.stage_code !== 'VDI') return false;
       // Order Status filter
       if (selectedStatus === 'COMPLETED') {
         if ((r.order_status || '').toLowerCase() !== 'completed') return false;

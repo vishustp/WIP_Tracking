@@ -118,6 +118,9 @@ export interface Row {
   pending_rejection_mtr?: number | null;
 
   // VDI Salvage info
+  vdi_incoming_pcs?: number | null;
+  vdi_incoming_mtr?: number | null;
+  vdi_already_inspected_pcs?: number | null;
   vdi_salvage_pcs?: number | null;
   vdi_salvage_mtr?: number | null;
 
@@ -168,6 +171,7 @@ export interface Row {
 
   // Master / Child Work Order & Rolling Campaign fields
   is_master?: boolean;
+  has_active_child_orders?: boolean;
   is_child?: boolean;
   master_wo_id?: string;
   master_wo_no?: string;
@@ -451,6 +455,7 @@ export interface QcQueueItem {
   available_ht_ok_mtr: number;
   available_ht_ok_mt: number;
   is_master?: boolean;
+  has_active_child_orders?: boolean;
   is_child?: boolean;
   master_wo_id?: string;
   master_wo_no?: string;
@@ -519,6 +524,7 @@ export interface BandSawQueueItem {
   available_mother_mt: number;
   plan_no?: string;
   is_master?: boolean;
+  has_active_child_orders?: boolean;
 }
 
 export type RejectionReasonCategory =

@@ -22,7 +22,12 @@ export interface CachePayload {
 
 // In-memory cache shared across the Node server process
 let memoryCache: CachePayload | null = null;
+let cacheGeneration = 1;
 export const QUEUE_CACHE_TTL_MS = 60000; // 60s in-memory TTL
+
+export function getQueueCacheGeneration(): number {
+  return cacheGeneration;
+}
 
 export function getQueueCache(): CachePayload | null {
   if (memoryCache && (Date.now() - memoryCache.timestamp) < QUEUE_CACHE_TTL_MS) {
@@ -37,4 +42,5 @@ export function setQueueCache(payload: CachePayload): void {
 
 export function invalidateQueueCache(): void {
   memoryCache = null;
+  cacheGeneration += 1;
 }

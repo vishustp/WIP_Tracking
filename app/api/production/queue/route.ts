@@ -1812,8 +1812,9 @@ export async function GET(req: NextRequest) {
       const vdiPrimeDivOut = Math.max(0, vdiDivOut - effVdiSalvageDivOut);
       const vdiPrimeDivOutPcs = Math.max(0, vdiDivOutPcs - effVdiSalvageDivOutPcs);
 
-      // When material was diverted into VDI without Band Saw cuts, and inspection was completed or downstream bundling started:
-      if (allBandSawLogs.length === 0 && vdiDivIn > 0 && qcInspectedPcs > 0 && (finOutPcs > 0 || qcInspectedPcs >= vdiDivInPcs * 0.9)) {
+      // When material was diverted into VDI without Band Saw cuts, tolerate minor meter-to-piece rounding drift (~1-2 pcs)
+      // ONLY when almost the entire diverted batch has already been inspected (never clamp newly approved uninspected diversions)
+      if (allBandSawLogs.length === 0 && vdiDivIn > 0 && qcInspectedPcs > 0 && qcInspectedPcs >= vdiDivInPcs * 0.95 && (vdiDivInPcs - qcInspectedPcs) <= 2) {
         vdiDivInPcs = Math.min(vdiDivInPcs, qcInspectedPcs);
         effVdiDivInMtr = Math.min(effVdiDivInMtr, qcInspectedMtr);
       }
@@ -2373,6 +2374,7 @@ export async function GET(req: NextRequest) {
         multiple,
         ht_nos: null,
         is_master: !!campaign,
+        has_active_child_orders: hasActiveChildOrders,
         master_plan_no: campaign?.plan_no || planInfo?.plan_no || plan?.plan_no,
         plan_no: campaign?.plan_no || planInfo?.plan_no || plan?.plan_no,
         plan_id: campaign?.plan_id || planInfo?.id || plan?.id,
@@ -2853,6 +2855,9 @@ export async function GET(req: NextRequest) {
                 stage_code: "VDI",
                 heat_lot_no: latestBandSawLotNo,
                 heat_lots: vdiLots,
+                vdi_incoming_pcs: vdiIncomingPcs + vdiDivInPcs + vdiStockIn.pcs,
+                vdi_incoming_mtr: Number((vdiIncomingMtr + effVdiDivInMtr + vdiStockIn.mtr).toFixed(2)),
+                vdi_already_inspected_pcs: qcInspectedPcs,
                 vdi_salvage_pcs: remSalvagePcs,
                 vdi_salvage_mtr: remSalvageMtr,
                 pending_rejection_pcs: vdiPendingRej.pcs,

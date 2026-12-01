@@ -238,8 +238,8 @@ export async function POST(req: NextRequest) {
           (d) => d.source_wo_id === targetLog.work_order_id && (parseDivStages(d).sourceStage === 'BAND_SAW' || parseDivStages(d).sourceStage === 'IP_CUTTING')
         );
 
-        const divInMtr = divInLogs.reduce((sum, d) => sum + Number(d.diverted_qty || 0), 0);
-        const divInPcs = divInLogs.reduce((sum, d) => {
+        const divInMtr = (divInLogs as any[]).reduce((sum, d) => sum + Number(d.diverted_qty || 0), 0);
+        const divInPcs = (divInLogs as any[]).reduce((sum, d) => {
           if (d.diverted_pcs != null && Number(d.diverted_pcs) > 0) return sum + Number(d.diverted_pcs);
           const pcsMatch = typeof d.reason === 'string' ? d.reason.match(/\[PCS:\s*([0-9]+)\]/i) : null;
           if (pcsMatch) return sum + Number(pcsMatch[1]);
@@ -247,8 +247,8 @@ export async function POST(req: NextRequest) {
           return sum + (avgLen > 0 ? Math.round(dQty / avgLen) : 0);
         }, 0);
 
-        const divOutMtr = divOutLogs.reduce((sum, d) => sum + Number(d.diverted_qty || 0), 0);
-        const divOutPcs = divOutLogs.reduce((sum, d) => {
+        const divOutMtr = (divOutLogs as any[]).reduce((sum, d) => sum + Number(d.diverted_qty || 0), 0);
+        const divOutPcs = (divOutLogs as any[]).reduce((sum, d) => {
           if (d.diverted_pcs != null && Number(d.diverted_pcs) > 0) return sum + Number(d.diverted_pcs);
           const pcsMatch = typeof d.reason === 'string' ? d.reason.match(/\[PCS:\s*([0-9]+)\]/i) : null;
           if (pcsMatch) return sum + Number(pcsMatch[1]);

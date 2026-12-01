@@ -54,6 +54,8 @@ export default function QcInspectionClient() {
   const [rollingPlans, setRollingPlans] = useState<any[]>([]);
   const [diversionPlans, setDiversionPlans] = useState<any[]>([]);
   const [hollowBankInventory, setHollowBankInventory] = useState<any[]>([]);
+  const [serverVdiRows, setServerVdiRows] = useState<any[] | null>(null);
+  const [serverSalvageRows, setServerSalvageRows] = useState<any[] | null>(null);
   const [loading, setLoading] = useState(true);
 
   // Search & Filter
@@ -138,7 +140,7 @@ export default function QcInspectionClient() {
         return { data: all };
       };
 
-      const [woRes, logsRes, qcRes, stagesRes, routesRes, plansRes, divsRes, hbRes] = await Promise.all([
+      const [woRes, logsRes, qcRes, stagesRes, routesRes, plansRes, divsRes, hbRes, vdiQueueRes, salvageQueueRes] = await Promise.all([
         supabase.from('work_orders').select('*').order('created_at', { ascending: false }),
         fetchAllLogs(),
         supabase.from('qc_inspections').select('*').order('created_at', { ascending: false }),
@@ -147,7 +149,16 @@ export default function QcInspectionClient() {
         supabase.from('rolling_plans').select('*').not('status', 'is', null),
         supabase.from('diversion_plans').select('id, source_wo_id, target_wo_id, diverted_qty, work_center, reason, status'),
         supabase.from('hollow_bank_inventory').select('id, source_wo_id, source_stage_code, pcs, total_meters'),
+        fetch(`/api/production/queue?stage=VDI&_t=${Date.now()}`, { cache: 'no-store' })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
+        fetch(`/api/production/queue?stage=VDI_SALVAGE&_t=${Date.now()}`, { cache: 'no-store' })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
       ]);
+
+      setServerVdiRows(Array.isArray(vdiQueueRes?.data) ? vdiQueueRes.data : null);
+      setServerSalvageRows(Array.isArray(salvageQueueRes?.data) ? salvageQueueRes.data : null);
 
       if (woRes.data) {
         const nonHollowWos = (woRes.data as WorkOrder[]).filter((w) => !isHollowBankOrder(w));
@@ -183,8 +194,58 @@ export default function QcInspectionClient() {
     loadData();
   }, [loadData]);
 
-  // Build QC Queue Items: Separate queues for Parents (Master Campaigns) and Children
+  // Build QC Queue Items: Prefer canonical server /api/production/queue?stage=VDI so VDI Portal, Dashboard & WIP Matrix match 100%
   const queueItems = useMemo(() => {
+    if (serverVdiRows !== null) {
+      return serverVdiRows
+        .filter((r: any) => !isHollowBankOrder(r) && !r.is_feeder_source && Number(r.ready_pcs ?? r.balance_to_make_pcs ?? 0) >= 1)
+        .map((r: any): QcQueueItem => {
+          const od = Number(r.size_od ?? r.od ?? 0);
+          const wt = Number(r.size_wt ?? r.wl ?? 0);
+          const availPcs = Math.round(Number(r.ready_pcs ?? r.balance_to_make_pcs ?? 0));
+          const availMtr = Number(Number(r.ready_mtr ?? r.balance_to_make_mtr ?? 0).toFixed(2));
+          const availMt = Number(Number(r.ready_mt ?? r.balance_to_make_mt ?? mtFromMtr(availMtr, od, wt)).toFixed(3));
+          const alreadyInspected = Number(r.vdi_already_inspected_pcs ?? 0);
+          const totalIncomingPcs = Number(r.vdi_incoming_pcs ?? (availPcs + alreadyInspected));
+          const totalIncomingMtr = Number(Number(r.vdi_incoming_mtr ?? availMtr).toFixed(2));
+          const heatLotNo = r.heat_lot_no || (r.has_diversion ? `DIV-${r.work_order_no}` : null);
+          const heatLots = Array.isArray(r.heat_lots) && r.heat_lots.length > 0
+            ? r.heat_lots
+            : (heatLotNo ? [{ lot_no: heatLotNo, pcs: availPcs, mtr: availMtr }] : []);
+
+          return {
+            work_order_id: r.work_order_id,
+            work_order_no: r.work_order_no,
+            customer_name: r.customer_name || null,
+            specification: r.specification || r.grade || null,
+            size_od: od,
+            size_wt: wt,
+            l1: r.l1 ?? null,
+            l2: r.l2 ?? null,
+            avg_length: Number(r.avg_length || 6.0),
+            process_route_id: r.route_id || null,
+            route_code: r.route_code || 'CDS',
+            feeder_source_label: r.feeder_source_label || 'Band Saw Cut Qty',
+            feeder_stage_code: r.feeder_stage_code || 'BAND_SAW',
+            ht_ok_pcs: totalIncomingPcs,
+            ht_ok_mtr: totalIncomingMtr,
+            ht_ok_mt: mtFromMtr(totalIncomingMtr, od, wt),
+            already_inspected_pcs: alreadyInspected,
+            available_ht_ok_pcs: availPcs,
+            available_ht_ok_mtr: availMtr,
+            available_ht_ok_mt: availMt,
+            heat_lot_no: heatLotNo,
+            heat_lots: heatLots,
+            is_master: Boolean(r.is_master),
+            master_plan_no: r.master_plan_no,
+            child_work_orders: r.child_work_orders,
+            is_child: Boolean(r.is_child),
+            master_wo_id: r.master_wo_id,
+            master_wo_no: r.master_wo_no,
+          };
+        });
+    }
+
     const htStage = stages.find((s) => s.stage_code === 'HEAT_TREATMENT');
     const rollingStage = stages.find((s) => s.stage_code === 'ROLLING');
     const htStageIds = new Set(
@@ -583,7 +644,7 @@ export default function QcInspectionClient() {
     });
 
     return items;
-  }, [workOrders, productionLogs, qcInspections, stages, routes, rollingPlans, diversionPlans]);
+  }, [serverVdiRows, workOrders, productionLogs, qcInspections, stages, routes, rollingPlans, diversionPlans]);
 
   // Filtered Queue
   const filteredQueue = useMemo(() => {
@@ -657,8 +718,52 @@ export default function QcInspectionClient() {
     });
   }, [enrichedHistory, historySearch, historyFromDate, historyToDate]);
 
-  // Build Salvage Queue Items: Work orders with active VDI Salvage pieces pending rework
+  // Build Salvage Queue Items: Prefer canonical server /api/production/queue?stage=VDI_SALVAGE so VDI Salvage matches Dashboard & WIP Matrix 100%
   const salvageQueueItems = useMemo(() => {
+    if (serverSalvageRows !== null) {
+      return serverSalvageRows
+        .filter((r: any) => !isHollowBankOrder(r) && Number(r.ready_pcs ?? r.balance_to_make_pcs ?? 0) >= 1)
+        .map((r: any): QcSalvageQueueItem => {
+          const campaignIds = new Set<string>([r.work_order_id]);
+          if (Array.isArray(r.child_work_orders)) {
+            r.child_work_orders.forEach((c: any) => {
+              const cid = c.work_order_id || c.id;
+              if (cid) campaignIds.add(cid);
+            });
+          }
+          const woInspections = qcInspections.filter(
+            (q) => campaignIds.has(q.work_order_id) && Number(q.vdi_salvage_pcs || 0) > 0
+          );
+          const allReasons: SalvageReasonItem[] = [];
+          woInspections.forEach((q) => {
+            if (Array.isArray(q.salvage_reasons)) {
+              allReasons.push(...q.salvage_reasons);
+            }
+          });
+          const od = Number(r.size_od ?? r.od ?? 0);
+          const wt = Number(r.size_wt ?? r.wl ?? 0);
+          const totalSalvagePcs = Math.round(Number(r.ready_pcs ?? r.balance_to_make_pcs ?? 0));
+          const totalSalvageMtr = Number(Number(r.ready_mtr ?? r.balance_to_make_mtr ?? 0).toFixed(2));
+          const totalSalvageMt = Number(Number(r.ready_mt ?? r.balance_to_make_mt ?? mtFromMtr(totalSalvageMtr, od, wt)).toFixed(3));
+
+          return {
+            work_order_id: r.work_order_id,
+            work_order_no: r.work_order_no,
+            customer_name: r.customer_name || null,
+            specification: r.specification || r.grade || null,
+            size_od: od,
+            size_wt: wt,
+            avg_length: Number(r.avg_length || 6.0),
+            process_route_id: r.route_id || null,
+            total_salvage_pcs: totalSalvagePcs,
+            total_salvage_mtr: totalSalvageMtr,
+            total_salvage_mt: totalSalvageMt,
+            salvage_reasons: allReasons,
+            inspections: woInspections,
+          };
+        });
+    }
+
     const items: QcSalvageQueueItem[] = [];
     const allWorkOrders = [...workOrders].filter((w) => !isHollowBankOrder(w));
 
@@ -817,7 +922,7 @@ export default function QcInspectionClient() {
     });
 
     return items;
-  }, [workOrders, qcInspections, rollingPlans, diversionPlans, hollowBankInventory]);
+  }, [serverSalvageRows, workOrders, qcInspections, rollingPlans, diversionPlans, hollowBankInventory]);
 
   // Filtered Salvage Queue
   const filteredSalvageQueue = useMemo(() => {
