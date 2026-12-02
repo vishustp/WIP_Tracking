@@ -299,7 +299,8 @@ export default function SizeGradeWipReportClient() {
               // no active physical WIP can remain at this upstream station (eliminates phantom DB/HT WIP)
               const prodQty = Number(r.production_qty ?? r.gross_output_mtr ?? 0);
               const incQty = Number(r.incoming_qty ?? 0);
-              const isOrderFulfilled = (r.order_status === 'Completed' || (Number(r.balance_to_make_order_pcs ?? 1) <= 0 && Number(r.finished_output_pcs ?? 0) >= Number(r.total_order_pcs ?? 1))) && !r.has_active_child_orders;
+              const effectiveFulfillmentTargetPcs = Math.max(Number(r.total_order_pcs ?? 1), Number(r.order_capping_pcs ?? 0));
+              const isOrderFulfilled = (r.order_status === 'Completed' || (Number(r.balance_to_make_order_pcs ?? 1) <= 0 && Number(r.finished_output_pcs ?? 0) >= effectiveFulfillmentTargetPcs)) && !r.has_active_child_orders;
               const isFullyProcessed = (!isRolling && incQty > 0 && prodQty >= incQty && (stCode === 'DRAW' || stCode === 'HEAT_TREATMENT' || stCode === 'HOLLOW_HEAT_TREATMENT'))
                 || (isOrderFulfilled && (stCode === 'DRAW' || stCode === 'HEAT_TREATMENT' || stCode === 'HOLLOW_HEAT_TREATMENT' || stCode === 'BAND_SAW'));
               

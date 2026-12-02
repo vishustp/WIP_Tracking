@@ -81,7 +81,7 @@ export default function BandSawCuttingClient() {
       setRefreshing(true);
 
       // Fetch queue
-      const queueRes = await fetch('/api/production/queue?stage=BAND_SAW&include_ip_cutting=true', {
+      const queueRes = await fetch(`/api/production/queue?stage=BAND_SAW&include_ip_cutting=true&_t=${Date.now()}`, {
         cache: 'no-store',
       });
       const queueData = await queueRes.json();

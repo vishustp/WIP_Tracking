@@ -816,6 +816,9 @@ export async function GET(req: NextRequest) {
         const ipCutLen = parsed?.ip_cut_length ? Number(parsed.ip_cut_length) : null;
         const ipMult = parsed?.ip_multiple ? Number(parsed.ip_multiple) : 1;
 
+        const planCustomCapPcs = Number(parsed?.order_capping_pcs || parsed?.capping_pcs || 0);
+        const planCustomCapMtr = Number(parsed?.order_capping_mtr || parsed?.capping_mtr || 0);
+
         const existingPlan = planByWoMap.get(p.work_order_id);
         if (!existingPlan) {
           planByWoMap.set(p.work_order_id, {
@@ -824,6 +827,8 @@ export async function GET(req: NextRequest) {
             plan_nos: [planNoStr].filter(Boolean),
             planned_qty_sum: Number(p.planned_qty || 0),
             planned_pcs_sum: storedPlanPcs,
+            order_capping_pcs: planCustomCapPcs,
+            order_capping_mtr: planCustomCapMtr,
             lifecycle_status: lifecycle,
             is_issued: isIssued,
             revision_no: Number(parsed?.revision_no || 0),
@@ -840,6 +845,12 @@ export async function GET(req: NextRequest) {
           const updatedPlanNos = Array.from(new Set([...(existingPlan.plan_nos || []), planNoStr].filter(Boolean)));
           existingPlan.plan_nos = updatedPlanNos;
           existingPlan.plan_no = updatedPlanNos.join(', ');
+          if (planCustomCapPcs > (existingPlan.order_capping_pcs || 0)) {
+            existingPlan.order_capping_pcs = planCustomCapPcs;
+          }
+          if (planCustomCapMtr > (existingPlan.order_capping_mtr || 0)) {
+            existingPlan.order_capping_mtr = planCustomCapMtr;
+          }
           if (isIssued) {
             existingPlan.planned_qty_sum = (existingPlan.planned_qty_sum || 0) + Number(p.planned_qty || 0);
             existingPlan.planned_pcs_sum = (existingPlan.planned_pcs_sum || 0) + storedPlanPcs;
@@ -1895,10 +1906,15 @@ export async function GET(req: NextRequest) {
         })
       );
 
+      const customCapPcs = Number(planInfo?.order_capping_pcs || planParsed?.order_capping_pcs || planParsed?.capping_pcs || (campaign as any)?.order_capping_pcs || 0);
+      const customCapMtr = Number(planInfo?.order_capping_mtr || planParsed?.order_capping_mtr || planParsed?.capping_mtr || (campaign as any)?.order_capping_mtr || 0);
+      const effectiveOrderPcs = Math.max(Number(wo.ordered_qty_pcs || 0), customCapPcs);
+      const effectiveOrderMtr = Math.max(Number(wo.ordered_qty_mtr || 0), customCapMtr);
+
       const directFinOutMtr = sumQty(finLogs, "output_qty");
       const isOrderFinished = (
-        (Number(wo.ordered_qty_pcs || 0) > 0 && directFinOutPcs >= Number(wo.ordered_qty_pcs)) ||
-        (Number(wo.ordered_qty_mtr || 0) > 0 && directFinOutMtr >= Number(wo.ordered_qty_mtr) * 0.95)
+        (effectiveOrderPcs > 0 && directFinOutPcs >= effectiveOrderPcs) ||
+        (effectiveOrderMtr > 0 && directFinOutMtr >= effectiveOrderMtr * 0.95)
       );
 
       const isFinishingComplete = (finOutPcs > 0 || finOutMtr > 0) && (
@@ -2293,8 +2309,6 @@ export async function GET(req: NextRequest) {
       const balanceToMakeOrderMt = mtFromMtr(balanceToMakeOrderMtr, woOd, woWt);
 
       const parsedPlanStatus = typeof plan?.status === "string" ? JSON.parse(plan.status) : plan?.status || {};
-      const customCapPcs = Number(parsedPlanStatus?.order_capping_pcs || parsedPlanStatus?.capping_pcs || (campaign as any)?.order_capping_pcs || 0);
-      const customCapMtr = Number(parsedPlanStatus?.order_capping_mtr || parsedPlanStatus?.capping_mtr || (campaign as any)?.order_capping_mtr || 0);
 
       const campaignMasterPlannedPcs = campaign?.child_work_orders ? (
         Number(campaign.planned_pcs || 0) + (campaign.child_work_orders || []).reduce((s: number, c: any) => s + Number(c.total_order_pcs || c.planned_pcs || 0), 0)
