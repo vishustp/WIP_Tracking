@@ -39,6 +39,26 @@ function mapStageToCategory(stageCode: string): { category: MillRejectionCategor
   return { category: 'OTHER', name: stageCode || 'Production Station' };
 }
 
+function isSalvageOrRejectionDiversion(d: any): boolean {
+  if (d.status && d.status !== 'APPROVED') return false;
+  const { sourceStage, targetStage } = parseDivStages(d);
+  if (sourceStage === 'VDI_SALVAGE') return true;
+  const targetId = d.target_wo_id || d.target_work_order_id;
+  if (targetId === HOLLOW_BANK_WO_ID || targetStage === 'HOLLOW_BANK') return true;
+
+  const rStr = String(d.reason || d.remarks || '').toLowerCase();
+  if (rStr.includes('prime material')) return false;
+
+  return (
+    rStr.includes('salvage') ||
+    rStr.includes('rejection') ||
+    rStr.includes('hollow bank') ||
+    rStr.includes('second') ||
+    rStr.includes('scrap') ||
+    rStr.includes('remnant')
+  );
+}
+
 /**
  * Reconciles and deducts outbound diversions (to Hollow Bank or Target Work Orders)
  * from mill rejection and salvage items.
@@ -53,8 +73,10 @@ export function applyDiversionsToMillRejections(
   // Also track exact lot matches
   const lotPools = new Map<string, { pcs: number; mtr: number }>();
 
-  // Populate diversion pools from diversion_plans
+  // Populate diversion pools from approved salvage/rejection/hollow-bank diversion_plans only
+  // (never deduct prime material reallocations from VDI Salvage or mill rejection rows)
   (diversions || []).forEach((d) => {
+    if (!isSalvageOrRejectionDiversion(d)) return;
     const woId = d.source_wo_id || d.source_work_order_id;
     if (!woId) return;
     const reasonStr = String(d.reason || d.remarks || '');
@@ -241,7 +263,7 @@ export async function fetchMillRejectionsAndSalvage(
         .limit(10000),
       supabase
         .from('diversion_plans')
-        .select('id, source_wo_id, target_wo_id, diverted_qty, work_center, reason, diversion_date, created_at')
+        .select('id, source_wo_id, target_wo_id, diverted_qty, diverted_pcs, work_center, reason, diversion_date, created_at, status')
         .limit(10000),
       supabase
         .from('hollow_bank_inventory')

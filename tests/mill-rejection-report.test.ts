@@ -5,6 +5,7 @@ import {
   CATEGORY_LABELS,
   MillRejectionEntry,
 } from '@/lib/mill-rejections/types';
+import { applyDiversionsToMillRejections } from '@/lib/mill-rejections/client';
 
 describe('Mill Rejection & Salvage Report Tests', () => {
   it('correctly maps station categories to human labels', () => {
@@ -72,5 +73,82 @@ describe('Mill Rejection & Salvage Report Tests', () => {
     expect(csv).toContain('WO-1002');
     expect(csv).toContain('VDI Salvage');
     expect(csv).toContain('Dent on end | Salvageable by cutting');
+  });
+
+  it('preserves VDI Salvage entries when outbound diversions are Prime Material Reallocations (WO 6537 pattern)', () => {
+    const entries: MillRejectionEntry[] = [
+      {
+        id: 'qc-sal-6537-1',
+        source: 'QC_INSPECTION',
+        date: '2026-11-22',
+        category: 'VDI_SALVAGE',
+        workCenterName: 'VDI Inspection',
+        stageCode: 'VDI',
+        dispositionType: 'SALVAGE',
+        workOrderId: 'wo-6537',
+        workOrderNo: '6537',
+        customerName: 'Shri Vardhman Tube co',
+        grade: 'ASTM A106 Gr B',
+        sizeOd: 114.3,
+        sizeWt: 6.02,
+        avgLength: 6.0,
+        pcs: 30,
+        mtr: 150,
+        mt: 2.41,
+        remarks: 'Dent / Bend',
+        createdAt: '2026-11-22T14:52:18Z',
+      },
+      {
+        id: 'qc-sal-6537-2',
+        source: 'QC_INSPECTION',
+        date: '2026-12-02',
+        category: 'VDI_SALVAGE',
+        workCenterName: 'VDI Inspection',
+        stageCode: 'VDI',
+        dispositionType: 'SALVAGE',
+        workOrderId: 'wo-6537',
+        workOrderNo: '6537',
+        customerName: 'Shri Vardhman Tube co',
+        grade: 'ASTM A106 Gr B',
+        sizeOd: 114.3,
+        sizeWt: 6.02,
+        avgLength: 6.0,
+        pcs: 2,
+        mtr: 10,
+        mt: 0.16,
+        remarks: 'ID DENT',
+        createdAt: '2026-12-02T11:16:59Z',
+      },
+    ];
+
+    const diversions = [
+      {
+        id: 'div-prime-1',
+        source_wo_id: 'wo-6537',
+        target_wo_id: 'wo-target-1',
+        diverted_qty: 324,
+        work_center: 'VDI',
+        status: 'APPROVED',
+        reason: 'Prime Material Reallocation [FROM_STAGE: VDI] [TO_STAGE: VDI] [PCS: 54]',
+      },
+      {
+        id: 'div-prime-2',
+        source_wo_id: 'wo-6537',
+        target_wo_id: 'wo-target-2',
+        diverted_qty: 54,
+        work_center: 'VDI',
+        status: 'APPROVED',
+        reason: 'Prime Material Reallocation [FROM_STAGE: VDI] [TO_STAGE: VDI] [PCS: 9]',
+      },
+    ];
+
+    const reconciled = applyDiversionsToMillRejections(entries, diversions, []);
+    expect(reconciled).toHaveLength(2);
+    expect(reconciled[0].isDiverted).toBe(false);
+    expect(reconciled[0].remainingPcs).toBe(30);
+    expect(reconciled[0].remainingMtr).toBe(150);
+    expect(reconciled[1].isDiverted).toBe(false);
+    expect(reconciled[1].remainingPcs).toBe(2);
+    expect(reconciled[1].remainingMtr).toBe(10);
   });
 });
