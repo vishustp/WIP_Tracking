@@ -38,8 +38,12 @@ export interface WorkOrderImportRow {
 const COMPLETED_STATUSES = new Set(['completed', 'closed', 'done', 'dispatched']);
 const VALID_WORK_ORDER_STATUSES = new Set([
   'pending',
+  'pending plan',
   'in progress',
+  'in-progress',
   'open',
+  'active',
+  'new',
   'scheduled',
   'planned',
   'completed',

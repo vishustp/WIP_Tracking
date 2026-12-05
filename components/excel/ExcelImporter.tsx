@@ -1245,107 +1245,49 @@ export default function ExcelImporter() {
 
     try {
       if (activeTab === 'WORK_ORDERS') {
-        // Import Work Orders via direct RPC / Supabase batch
-        const supabase = createClient();
-        const batchPayload = validRows.map((r) => ({
-          work_order_no: r.work_order_no,
-          customer_name: r.customer_name,
-          specification: r.specification,
-          od: r.od,
-          wl: r.wl,
-          l1: r.l1,
-          l2: r.l2,
-          ordered_qty_pcs: r.ordered_qty_pcs,
-          ordered_qty_mtr: r.ordered_qty_mtr,
-          ordered_qty_mt: r.ordered_qty_mt,
-          balance_qty_pcs: r.balance_qty_pcs,
-          balance_qty_mtr: r.balance_qty_mtr,
-          balance_qty_mt: r.balance_qty_mt,
-          balance_to_make_mtr: r.balance_to_make_mtr,
-          target_date: r.target_date,
-          current_status: r.current_status,
-          po_no: r.po_no || null,
-          po_date: r.po_date || null,
-          material_code: r.material_code || null,
-          destination: r.destination || null,
-        }));
+        const res = await fetch('/api/excel-import/work-orders', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            rows: validRows.map((r) => ({
+              work_order_no: r.work_order_no,
+              customer_name: r.customer_name,
+              specification: r.specification,
+              od: r.od,
+              wl: r.wl,
+              l1: r.l1,
+              l2: r.l2,
+              ordered_qty_pcs: r.ordered_qty_pcs,
+              ordered_qty_mtr: r.ordered_qty_mtr,
+              ordered_qty_mt: r.ordered_qty_mt,
+              balance_qty_pcs: r.balance_qty_pcs,
+              balance_qty_mtr: r.balance_qty_mtr,
+              balance_qty_mt: r.balance_qty_mt,
+              balance_to_make_mtr: r.balance_to_make_mtr,
+              target_date: r.target_date,
+              current_status: r.current_status,
+              po_no: r.po_no || null,
+              po_date: r.po_date || null,
+              material_code: r.material_code || null,
+              destination: r.destination || null,
+            })),
+          }),
+        });
 
-        let imported = 0;
-        let failed = 0;
-        const errors: string[] = [];
-
-        try {
-          const { data, error } = await supabase.rpc('import_work_orders_batch', {
-            p_rows: batchPayload,
-          });
-          if (!error && data !== undefined) {
-            imported = Number(data) || validRows.length;
-          } else {
-            // Fallback chunked import
-            const chunkSize = 10;
-            for (let i = 0; i < validRows.length; i += chunkSize) {
-              const chunk = validRows.slice(i, i + chunkSize);
-              await Promise.all(
-                chunk.map(async (row) => {
-                  const { error: rpcErr } = await supabase.rpc('import_work_order', {
-                    p_work_order_no: row.work_order_no,
-                    p_customer_name: row.customer_name,
-                    p_specification: row.specification,
-                    p_od: row.od,
-                    p_wl: row.wl,
-                    p_l1: row.l1,
-                    p_l2: row.l2,
-                    p_ordered_qty_pcs: row.ordered_qty_pcs,
-                    p_ordered_qty_mtr: row.ordered_qty_mtr,
-                    p_ordered_qty_mt: row.ordered_qty_mt,
-                    p_balance_qty_pcs: row.balance_qty_pcs,
-                    p_balance_qty_mtr: row.balance_qty_mtr,
-                    p_balance_qty_mt: row.balance_qty_mt,
-                  });
-                  if (rpcErr) {
-                    failed++;
-                    if (errors.length < 5) errors.push(`${row.work_order_no}: ${rpcErr.message}`);
-                  } else {
-                    imported++;
-                  }
-                })
-              );
-            }
-          }
-        } catch (e: any) {
-          throw e;
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'Failed to import Work Orders.');
         }
 
-        // Explicit updates for extra fields
-        const updateChunkSize = 25;
-        for (let i = 0; i < validRows.length; i += updateChunkSize) {
-          const chunk = validRows.slice(i, i + updateChunkSize);
-          await Promise.all(
-            chunk.map(async (row) => {
-              const dbWo = knownWos.get(row.work_order_no.toLowerCase().trim());
-              const updateObj = buildWorkOrderUpdatePayload(row, {
-                existsInDb: true,
-                currentDbStatus: dbWo?.status,
-              });
-
-              const { error: updErr } = await supabase
-                .from('work_orders')
-                .update(updateObj)
-                .eq('work_order_no', row.work_order_no);
-
-              if (updErr && updateObj.destination) {
-                delete updateObj.destination;
-                await supabase.from('work_orders').update(updateObj).eq('work_order_no', row.work_order_no);
-              }
-            })
-          );
-        }
+        const imported = Number(data.importedCount || 0);
+        const failed = Number(data.failedCount || 0);
+        const errList: string[] = Array.isArray(data.errors) ? data.errors : [];
 
         setImportSuccessCount(imported);
         setMessage(
-          failed
-            ? `Import summary: ${imported} imported, ${failed} rejected. ${errors.join(' | ')}`
-            : `✓ Success: All ${imported} Work Orders synchronized successfully into the database.`
+          failed > 0
+            ? `⚠ Imported ${imported} Work Orders (${data.createdCount || 0} new, ${data.updatedCount || 0} updated), ${failed} failed: ${errList.slice(0, 3).join(' | ')}`
+            : `✓ Success: All ${imported} Work Orders synchronized (${data.createdCount || 0} new added, ${data.updatedCount || 0} updated).`
         );
         void fetchWorkOrders();
       } else {
