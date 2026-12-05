@@ -180,6 +180,7 @@ export default function WorkOrderTrackingClient() {
   const [fromDate, setFromDate] = useState<string>('');
   const [toDate, setToDate] = useState<string>('');
   const [filterStatus, setFilterStatus] = useState<string>('');
+  const [showClosed, setShowClosed] = useState<boolean>(false);
 
   const deferredFilterWo = useDeferredValue(filterWo);
   const deferredFilterCustomer = useDeferredValue(filterCustomer);
@@ -220,8 +221,20 @@ export default function WorkOrderTrackingClient() {
         return { data: all };
       };
 
+      const { data: closedLogData } = await supabase
+        .from('audit_log')
+        .select('record_id')
+        .eq('entity', 'work_orders_archive')
+        .eq('action', 'CLOSED');
+      const archivedIds = new Set<string>((closedLogData || []).map((c: any) => c.record_id).filter(Boolean));
+
+      let woQuery = supabase.from('work_orders').select('*').order('created_at', { ascending: false });
+      if (!showClosed && archivedIds.size > 0 && archivedIds.size <= 150) {
+        woQuery = woQuery.not('id', 'in', `(${Array.from(archivedIds).join(',')})`);
+      }
+
       const [woRes, plansRes, wipRes, logsRes, routesRes, qcRes, divsRes, rejDeclRes] = await Promise.all([
-        supabase.from('work_orders').select('*').order('created_at', { ascending: false }),
+        woQuery,
         supabase.from('rolling_plans').select('*').not('status', 'is', null).order('created_at', { ascending: false }),
         supabase.from('vw_route_stage_wip').select('*'),
         fetchAllProductionLogs(),
@@ -231,7 +244,9 @@ export default function WorkOrderTrackingClient() {
         supabase.from('rejection_declarations').select('id, work_order_id, work_center, rejected_pcs, rejected_mtr, qc_verified_pcs, qc_verified_mtr, ppc_approved_pcs, ppc_approved_mtr, status').eq('status', 'APPROVED'),
       ]);
 
-      if (woRes.data) setWorkOrders(woRes.data);
+      if (woRes.data) {
+        setWorkOrders(!showClosed && archivedIds.size > 0 ? woRes.data.filter((w: any) => !archivedIds.has(w.id)) : woRes.data);
+      }
       if (plansRes.data) setRollingPlans(plansRes.data);
       if (wipRes.data) setStageWip(wipRes.data);
       if (routesRes?.data) setProcessRoutes(routesRes.data);
@@ -241,7 +256,7 @@ export default function WorkOrderTrackingClient() {
 
       // Fetch canonical Queue API so Work Order Tracking stage WIP is 100% unified with Dashboard, WIP Matrix, and Production Entry
       try {
-        const qRes = await fetch(`/api/production/queue?all_stages=true&_t=${Date.now()}`);
+        const qRes = await fetch(`/api/production/queue?all_stages=true${showClosed ? '&include_closed=true' : ''}&_t=${Date.now()}`);
         if (qRes.ok) {
           const qJson = await qRes.json();
           if (qJson?.success && Array.isArray(qJson.data)) {
@@ -285,7 +300,7 @@ export default function WorkOrderTrackingClient() {
       console.error('Failed to load tracking data:', err);
     }
     setLoading(false);
-  }, [supabase]);
+  }, [supabase, showClosed]);
 
   useEffect(() => {
     void fetchData();
@@ -2030,6 +2045,15 @@ export default function WorkOrderTrackingClient() {
                 <option value="Pending Plan">Pending Plan</option>
                 <option value="Diverted">Diverted</option>
               </Select>
+              <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 cursor-pointer select-none ml-2">
+                <input
+                  type="checkbox"
+                  checked={showClosed}
+                  onChange={(e) => setShowClosed(e.target.checked)}
+                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                Show Closed Orders
+              </label>
             </div>
 
             <div className="text-xs text-slate-500 font-medium">

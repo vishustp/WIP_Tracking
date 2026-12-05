@@ -15,6 +15,7 @@ export async function GET(req: NextRequest) {
     const search = searchParams.get('search') || null;
     const fromDate = searchParams.get('from') || null;
     const toDate = searchParams.get('to') || null;
+    const includeClosed = searchParams.get('include_closed') === 'true';
     const limit = Number(searchParams.get('limit')) || 500;
 
     // 1. Fetch entries via RPC
@@ -68,8 +69,8 @@ export async function GET(req: NextRequest) {
 
     const entryIds = (entries || []).map((e: any) => e.id).filter(Boolean);
 
-    // 2. Fetch created_by from production_logs (scoped to current entries) and operators from app_users
-    const [{ data: logs }, { data: appUsers }] = await Promise.all([
+    // 2. Fetch created_by from production_logs (scoped to current entries), operators from app_users, and closed archive list
+    const [{ data: logs }, { data: appUsers }, { data: closedRows }] = await Promise.all([
       entryIds.length > 0
         ? admin
             .from('production_logs')
@@ -77,7 +78,18 @@ export async function GET(req: NextRequest) {
             .in('id', entryIds)
         : Promise.resolve({ data: [] }),
       admin.from('app_users').select('id, auth_user_id, employee_name, email'),
+      !includeClosed
+        ? admin.from('audit_log').select('record_id, new_value').eq('entity', 'work_orders_archive').eq('action', 'CLOSED')
+        : Promise.resolve({ data: [] }),
     ]);
+
+    const closedWoIds = new Set<string>();
+    const closedWoNos = new Set<string>();
+    (closedRows || []).forEach((c: any) => {
+      if (c.record_id) closedWoIds.add(c.record_id);
+      const woNo = c.new_value?.work_order_no;
+      if (woNo) closedWoNos.add(String(woNo).trim().toLowerCase());
+    });
 
     const userMap = new Map<string, string>();
     (appUsers || []).forEach((u: any) => {
@@ -122,9 +134,17 @@ export async function GET(req: NextRequest) {
       };
     });
 
+    const filteredEnriched = !includeClosed && (closedWoIds.size > 0 || closedWoNos.size > 0)
+      ? enriched.filter((e: any) => {
+          if (e.work_order_id && closedWoIds.has(e.work_order_id)) return false;
+          if (e.work_order_no && closedWoNos.has(String(e.work_order_no).trim().toLowerCase())) return false;
+          return true;
+        })
+      : enriched;
+
     return NextResponse.json({
       success: true,
-      data: enriched,
+      data: filteredEnriched,
     });
   } catch (err: any) {
     console.error('Error in /api/production/history:', err);

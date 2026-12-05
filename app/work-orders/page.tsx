@@ -107,6 +107,9 @@ export default function WorkOrders() {
   const [loading, setLoading] = useState(true);
   const [q, setQ] = useState('');
   const [status, setStatus] = useState('');
+  const [showClosed, setShowClosed] = useState(false);
+  const [closedIds, setClosedIds] = useState<Set<string>>(new Set());
+  const [closingEligible, setClosingEligible] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [editingWO, setEditingWO] = useState<WO | null>(null);
   const [activeActionMenu, setActiveActionMenu] = useState<string | null>(null);
@@ -165,14 +168,27 @@ export default function WorkOrders() {
     setLoading(true);
     try {
       const s = createClient();
-      // Fetch all work orders without the premature 200-row limit that dropped uncompleted/null-date orders
+      const { data: closedLogData } = await s
+        .from('audit_log')
+        .select('record_id')
+        .eq('entity', 'work_orders_archive')
+        .eq('action', 'CLOSED');
+      const archivedIds = new Set<string>((closedLogData || []).map((c: any) => c.record_id).filter(Boolean));
+      setClosedIds(archivedIds);
+
+      // Fetch work orders (exclude archived/closed orders by default to save egress unless explicitly requested)
+      let woQuery = s.from('work_orders').select('*').order('created_at', { ascending: false }).limit(5000);
+      if (!showClosed && archivedIds.size > 0 && archivedIds.size <= 150) {
+        woQuery = woQuery.not('id', 'in', `(${Array.from(archivedIds).join(',')})`);
+      }
       const [{ data, error }, { data: wipData }] = await Promise.all([
-        s.from('work_orders').select('*').order('created_at', { ascending: false }).limit(5000),
+        woQuery,
         s.from('vw_route_stage_wip').select('*').limit(5000),
       ]);
 
       if (error) throw new Error(error.message);
-      setRows((data ?? []) as WO[]);
+      const rawRows = (data ?? []) as WO[];
+      setRows(!showClosed && archivedIds.size > 0 ? rawRows.filter((r) => !archivedIds.has(r.id)) : rawRows);
 
       const activeWip = wipData ?? [];
       if (activeWip) {
@@ -195,7 +211,52 @@ export default function WorkOrders() {
       setWipMap({});
     }
     setLoading(false);
-  }, []);
+  }, [showClosed]);
+
+  const handleCloseEligibleOrders = async () => {
+    try {
+      setClosingEligible(true);
+      const previewRes = await fetch('/api/work-orders/close');
+      const preview = await previewRes.json();
+      if (!previewRes.ok) {
+        toast.error(preview.error || 'Failed to check eligible orders.');
+        return;
+      }
+      if (preview.eligibleCount === 0) {
+        toast.info(
+          preview.blockedCount > 0
+            ? `No Completed orders can be closed right now (${preview.blockedCount} still have active WIP, Rolling Plan balance, or VDI Salvage).`
+            : 'No eligible zero-WIP Completed orders found.'
+        );
+        return;
+      }
+      const ok = window.confirm(
+        `Close ${preview.eligibleCount} Completed work order(s) with ZERO active WIP, ZERO VDI Salvage, and ZERO open Rolling Plan WIP?\n` +
+        (preview.blockedCount > 0
+          ? `\n(${preview.blockedCount} Completed order(s) will remain open because active WIP, QC/Salvage, or Rolling Plan balance still exists.)`
+          : '') +
+        '\n\nClosed orders are hidden from default queries to save database egress (you can view them anytime via "Show Closed").'
+      );
+      if (!ok) return;
+
+      const closeRes = await fetch('/api/work-orders/close', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ closeAllEligible: true }),
+      });
+      const closeJson = await closeRes.json();
+      if (!closeRes.ok) {
+        toast.error(closeJson.error || 'Failed to close work orders.');
+        return;
+      }
+      toast.success(`Closed ${closeJson.closedCount} zero-WIP work order(s).`);
+      void load();
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to close eligible orders.');
+    } finally {
+      setClosingEligible(false);
+    }
+  };
 
   useEffect(() => {
     void load();
@@ -593,6 +654,17 @@ export default function WorkOrders() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {canCreateWO && (
+            <button
+              type="button"
+              onClick={() => void handleCloseEligibleOrders()}
+              disabled={closingEligible}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 transition cursor-pointer disabled:opacity-50"
+              title="Close Completed work orders that have 0 active WIP, 0 Rolling Plan WIP, and 0 VDI Salvage"
+            >
+              <Lock className="h-3.5 w-3.5 text-slate-500" /> {closingEligible ? 'Checking WIP...' : 'Close Zero-WIP Completed'}
+            </button>
+          )}
           <Link
             href="/excel-import"
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs hover:bg-slate-50 transition cursor-pointer"
@@ -985,6 +1057,16 @@ export default function WorkOrders() {
               <option value="Completed">Completed</option>
               <option value="Diverted">Diverted</option>
             </Select>
+
+            <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 cursor-pointer select-none px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100">
+              <input
+                type="checkbox"
+                checked={showClosed}
+                onChange={(e) => setShowClosed(e.target.checked)}
+                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              Show Closed{closedIds.size > 0 ? ` (${closedIds.size})` : ''}
+            </label>
 
             {(q || status) && (
               <button

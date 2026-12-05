@@ -68,14 +68,15 @@ export async function GET(req: NextRequest) {
     const targetStage = targetStages[0];
     const includeFeeder = searchParams.get("include_feeder") === "true" || searchParams.get("for_planning") === "true";
     const includeIpCutting = searchParams.get("include_ip_cutting") === "true";
+    const includeClosed = searchParams.get("include_closed") === "true";
     const forceFresh = searchParams.has("nocache") || searchParams.has("refresh");
 
-    if (forceFresh) {
+    if (forceFresh && !includeClosed) {
       invalidateQueueCache();
     }
 
     // Fast-path: Return from memory cache if within TTL (reduces DB hits by 90% during navigation)
-    const memoryCache = !forceFresh ? getQueueCache() : null;
+    const memoryCache = (!forceFresh && !includeClosed) ? getQueueCache() : null;
     if (memoryCache) {
       const selectedRows: Row[] = [];
       if (isAllStages) {
@@ -259,9 +260,29 @@ export async function GET(req: NextRequest) {
     }
 
     // Helper to fetch all production logs overcoming 1,000-row default PostgREST limit
-    async function fetchAllLogs(client: any) {
+    async function fetchAllLogs(client: any, scopedWoIds?: string[]) {
       const PAGE_SIZE = 1000;
       const all: any[] = [];
+      if (scopedWoIds) {
+        const CHUNK = 150;
+        for (let i = 0; i < scopedWoIds.length; i += CHUNK) {
+          const chunk = scopedWoIds.slice(i, i + CHUNK);
+          let from = 0;
+          while (true) {
+            const { data, error } = await client
+              .from("production_logs")
+              .select("id, work_order_id, rolling_plan_id, stage_id, process_route_id, process_date, input_qty, output_qty, rejection_qty, htc_ok, heat_lot_no, remarks, created_at")
+              .in("work_order_id", chunk)
+              .order("created_at", { ascending: true })
+              .range(from, from + PAGE_SIZE - 1);
+            if (error || !data || data.length === 0) break;
+            all.push(...data);
+            if (data.length < PAGE_SIZE) break;
+            from += PAGE_SIZE;
+          }
+        }
+        return all;
+      }
       let from = 0;
       while (true) {
         const { data, error } = await client
@@ -277,40 +298,119 @@ export async function GET(req: NextRequest) {
       return all;
     }
 
-    // Fetch plans, stages, logs, work orders, routes, qc, diversions, rejection declarations, hollow bank, and ppc stock generations
-    const [plansRes, stagesRes, logs, woRes, routesRes, qcRes, divsRes, rejsRes, hbRes, stkGenRes] = await Promise.all([
-      admin
-        .from("rolling_plans")
-        .select("id, plan_no, work_order_id, status, process_route_id, planned_qty, mh_od, mh_wt, mh_l1, mh_l2, multiple, created_at")
-        .not("status", "is", null)
-        .order("created_at", { ascending: false })
-        .limit(1000),
+    async function fetchChunkedByWo(
+      client: any,
+      table: string,
+      selectCols: string,
+      woIds: string[],
+      colName = "work_order_id",
+      extraFilter?: (q: any) => any
+    ) {
+      const CHUNK = 150;
+      const results: any[] = [];
+      for (let i = 0; i < woIds.length; i += CHUNK) {
+        const chunk = woIds.slice(i, i + CHUNK);
+        let q = client.from(table).select(selectCols).in(colName, chunk);
+        if (extraFilter) q = extraFilter(q);
+        const { data, error } = await q;
+        if (error) return { data: results, error };
+        if (data) results.push(...data);
+      }
+      return { data: results, error: null };
+    }
+
+    // 1. Fetch work_orders, stages, routes, and closed archive IDs first so Closed orders can be excluded unless explicitly requested
+    const [stagesRes, woRes, routesRes, closedRes] = await Promise.all([
       admin.from("process_stages").select("id, stage_code, stage_name"),
-      fetchAllLogs(admin),
       admin
         .from("work_orders")
         .select("id, work_order_no, customer_name, grade, specification, status, size_od, size_wt, l1, l2, ordered_qty, ordered_qty_mtr, ordered_qty_pcs, ordered_qty_mt, balance_qty_mtr, balance_qty_pcs, balance_qty_mt"),
       admin.from("process_routes").select("id, route_code, route_name"),
-      admin
-        .from("qc_inspections")
-        .select("id, work_order_id, inspected_pcs, inspected_mtr, vdi_ok_pcs, vdi_ok_mtr, vdi_salvage_pcs, vdi_salvage_mtr, vdi_rejection_pcs, vdi_rejection_mtr, remarks"),
-      admin
-        .from("diversion_plans")
-        .select("id, source_wo_id, target_wo_id, diverted_qty, work_center, multiple, process_route_id, reason, diversion_date, created_at, status, ppc_approved_at"),
-      admin
-        .from("rejection_declarations")
-        .select("id, work_order_id, work_center, rejected_pcs, rejected_mtr, qc_verified_pcs, qc_verified_mtr, ppc_approved_pcs, ppc_approved_mtr, status")
-        .not("status", "in", '("REJECTED_BY_QC","REJECTED_BY_PPC")'),
-      admin
-        .from("hollow_bank_inventory")
-        .select("id, source_wo_id, source_stage_code, pcs, total_meters, status"),
-      admin
-        .from("ppc_stock_generations")
-        .select("id, work_order_id, stage_id, stage_code, stock_type, pcs, meters, weight_mt, status")
-        .eq("status", "ACTIVE"),
+      admin.from("audit_log").select("record_id").eq("entity", "work_orders_archive").eq("action", "CLOSED"),
     ]);
 
     if (stagesRes.error) throw stagesRes.error;
+    const rawWorkOrders = woRes.data || [];
+    const nonHbWorkOrders = rawWorkOrders.filter((w: any) => !isHollowBankOrder(w));
+    const closedWoIdSet = new Set((closedRes.data || []).map((c: any) => c.record_id).filter(Boolean));
+    const hasClosedOrders = closedWoIdSet.size > 0;
+    const workOrders = (!includeClosed && hasClosedOrders)
+      ? nonHbWorkOrders.filter((w: any) => !closedWoIdSet.has(w.id))
+      : nonHbWorkOrders;
+    const scopedWoIds = (!includeClosed && hasClosedOrders) ? workOrders.map((w: any) => w.id) : undefined;
+
+    // 2. Fetch plans, logs, qc, diversions, rejection declarations, hollow bank, and ppc stock generations
+    const [plansRes, logs, qcRes, divsRes, rejsRes, hbRes, stkGenRes] = scopedWoIds
+      ? await Promise.all([
+          fetchChunkedByWo(
+            admin,
+            "rolling_plans",
+            "id, plan_no, work_order_id, status, process_route_id, planned_qty, mh_od, mh_wt, mh_l1, mh_l2, multiple, created_at",
+            scopedWoIds,
+            "work_order_id",
+            (q) => q.not("status", "is", null).order("created_at", { ascending: false })
+          ),
+          fetchAllLogs(admin, scopedWoIds),
+          fetchChunkedByWo(
+            admin,
+            "qc_inspections",
+            "id, work_order_id, inspected_pcs, inspected_mtr, vdi_ok_pcs, vdi_ok_mtr, vdi_salvage_pcs, vdi_salvage_mtr, vdi_rejection_pcs, vdi_rejection_mtr, remarks",
+            scopedWoIds
+          ),
+          admin
+            .from("diversion_plans")
+            .select("id, source_wo_id, target_wo_id, diverted_qty, work_center, multiple, process_route_id, reason, diversion_date, created_at, status, ppc_approved_at"),
+          fetchChunkedByWo(
+            admin,
+            "rejection_declarations",
+            "id, work_order_id, work_center, rejected_pcs, rejected_mtr, qc_verified_pcs, qc_verified_mtr, ppc_approved_pcs, ppc_approved_mtr, status",
+            scopedWoIds,
+            "work_order_id",
+            (q) => q.not("status", "in", '("REJECTED_BY_QC","REJECTED_BY_PPC")')
+          ),
+          fetchChunkedByWo(
+            admin,
+            "hollow_bank_inventory",
+            "id, source_wo_id, source_stage_code, pcs, total_meters, status",
+            scopedWoIds,
+            "source_wo_id"
+          ),
+          fetchChunkedByWo(
+            admin,
+            "ppc_stock_generations",
+            "id, work_order_id, stage_id, stage_code, stock_type, pcs, meters, weight_mt, status",
+            scopedWoIds,
+            "work_order_id",
+            (q) => q.eq("status", "ACTIVE")
+          ),
+        ])
+      : await Promise.all([
+          admin
+            .from("rolling_plans")
+            .select("id, plan_no, work_order_id, status, process_route_id, planned_qty, mh_od, mh_wt, mh_l1, mh_l2, multiple, created_at")
+            .not("status", "is", null)
+            .order("created_at", { ascending: false })
+            .limit(1000),
+          fetchAllLogs(admin),
+          admin
+            .from("qc_inspections")
+            .select("id, work_order_id, inspected_pcs, inspected_mtr, vdi_ok_pcs, vdi_ok_mtr, vdi_salvage_pcs, vdi_salvage_mtr, vdi_rejection_pcs, vdi_rejection_mtr, remarks"),
+          admin
+            .from("diversion_plans")
+            .select("id, source_wo_id, target_wo_id, diverted_qty, work_center, multiple, process_route_id, reason, diversion_date, created_at, status, ppc_approved_at"),
+          admin
+            .from("rejection_declarations")
+            .select("id, work_order_id, work_center, rejected_pcs, rejected_mtr, qc_verified_pcs, qc_verified_mtr, ppc_approved_pcs, ppc_approved_mtr, status")
+            .not("status", "in", '("REJECTED_BY_QC","REJECTED_BY_PPC")'),
+          admin
+            .from("hollow_bank_inventory")
+            .select("id, source_wo_id, source_stage_code, pcs, total_meters, status"),
+          admin
+            .from("ppc_stock_generations")
+            .select("id, work_order_id, stage_id, stage_code, stock_type, pcs, meters, weight_mt, status")
+            .eq("status", "ACTIVE"),
+        ]);
+
     let rawDiversions = divsRes?.data || [];
     if (divsRes?.error) {
       console.error("[production/queue] divsRes error:", divsRes.error);
@@ -329,9 +429,6 @@ export async function GET(req: NextRequest) {
 
     const plans = plansRes.data || [];
     const stages = stagesRes.data || [];
-    const rawWorkOrders = woRes.data || [];
-    // Hollow bank is dedicated yard buffer inventory (accessible via /hollow-bank) and must not be available for production entry
-    const workOrders = rawWorkOrders.filter((w: any) => !isHollowBankOrder(w));
     const routes = routesRes.data || [];
     const qcInspections = qcRes?.data || [];
     const qcByWo = new Map<string, any[]>();
@@ -3518,13 +3615,15 @@ export async function GET(req: NextRequest) {
     }
 
     // Save newly calculated snapshot into memory cache for subsequent instant page navigation (<15ms)
-    setQueueCache({
-      timestamp: Date.now(),
-      allCalculatedRows,
-      rollingPlanRows,
-      childFinishingRows,
-      workCenterSummary,
-    });
+    if (!includeClosed) {
+      setQueueCache({
+        timestamp: Date.now(),
+        allCalculatedRows,
+        rollingPlanRows,
+        childFinishingRows,
+        workCenterSummary,
+      });
+    }
 
     // Select the appropriate rows for the requested stage
     // (Universal Rule: Filter out any work order/plan whose available balance is less than 1 (Qty < 1 Pc or < 1.0 Mtr))

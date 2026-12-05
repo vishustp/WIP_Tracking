@@ -8,7 +8,8 @@ export function useHistory(
   entryStage: string,
   entryRoute: string,
   fromDate: string,
-  toDate: string
+  toDate: string,
+  includeClosed = false
 ) {
   const [entries, setEntries] = useState<ProductionEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -27,6 +28,22 @@ export function useHistory(
     setError(null);
     try {
       const supabase = createClient();
+      const { data: closedRows } = !includeClosed
+        ? await supabase
+            .from("audit_log")
+            .select("record_id, new_value")
+            .eq("entity", "work_orders_archive")
+            .eq("action", "CLOSED")
+        : { data: [] };
+
+      const closedWoIds = new Set<string>();
+      const closedWoNos = new Set<string>();
+      (closedRows || []).forEach((c: any) => {
+        if (c.record_id) closedWoIds.add(c.record_id);
+        const woNo = c.new_value?.work_order_no;
+        if (woNo) closedWoNos.add(String(woNo).trim().toLowerCase());
+      });
+
       let { data, error: rpcError } = await supabase.rpc(
         "get_production_entries",
         {
@@ -367,13 +384,22 @@ export function useHistory(
         };
       });
 
-      setEntries(enrichedEntries);
+      const visibleEntries =
+        !includeClosed && (closedWoIds.size > 0 || closedWoNos.size > 0)
+          ? enrichedEntries.filter((e: any) => {
+              if (e.work_order_id && closedWoIds.has(e.work_order_id)) return false;
+              if (e.work_order_no && closedWoNos.has(String(e.work_order_no).trim().toLowerCase())) return false;
+              return true;
+            })
+          : enrichedEntries;
+
+      setEntries(visibleEntries);
     } catch (err: any) {
       setError(err?.message || "Failed to load history entries");
     } finally {
       setLoading(false);
     }
-  }, [debouncedSearch, entryStage, entryRoute, fromDate, toDate]);
+  }, [debouncedSearch, entryStage, entryRoute, fromDate, toDate, includeClosed]);
 
   useEffect(() => {
     loadEntries();
