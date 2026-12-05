@@ -151,4 +151,102 @@ describe('Mill Rejection & Salvage Report Tests', () => {
     expect(reconciled[1].remainingPcs).toBe(2);
     expect(reconciled[1].remainingMtr).toBe(10);
   });
+
+  it('does not double-count Hollow Bank transfers across diversion_plans and hollow_bank_inventory or across unrelated lots (WO 6034 pattern)', () => {
+    const entries: MillRejectionEntry[] = [
+      {
+        id: 'qc-sal-1',
+        source: 'QC_INSPECTION',
+        date: '2026-10-30',
+        category: 'VDI_SALVAGE',
+        workCenterName: 'VDI Inspection',
+        stageCode: 'VDI',
+        dispositionType: 'SALVAGE',
+        workOrderId: 'wo-6034',
+        workOrderNo: '6034',
+        customerName: 'Test Client',
+        grade: 'SA213 T12',
+        sizeOd: 69.85,
+        sizeWt: 14.1,
+        avgLength: 3.34,
+        pcs: 16,
+        mtr: 53.44,
+        mt: 1.04,
+        remarks: '[LOT: 426100531/426100532]',
+        createdAt: '2026-10-30T16:01:59Z',
+      },
+      {
+        id: 'qc-sal-2',
+        source: 'QC_INSPECTION',
+        date: '2026-11-04',
+        category: 'VDI_SALVAGE',
+        workCenterName: 'VDI Inspection',
+        stageCode: 'VDI',
+        dispositionType: 'SALVAGE',
+        workOrderId: 'wo-6034',
+        workOrderNo: '6034',
+        customerName: 'Test Client',
+        grade: 'SA213 T12',
+        sizeOd: 69.85,
+        sizeWt: 14.1,
+        avgLength: 3.34,
+        pcs: 40,
+        mtr: 133.6,
+        mt: 2.59,
+        remarks: '[LOT: 426100541]',
+        createdAt: '2026-11-04T07:21:54Z',
+      },
+      {
+        id: 'qc-sal-3',
+        source: 'QC_INSPECTION',
+        date: '2026-12-03',
+        category: 'VDI_SALVAGE',
+        workCenterName: 'VDI Inspection',
+        stageCode: 'VDI',
+        dispositionType: 'SALVAGE',
+        workOrderId: 'wo-6034',
+        workOrderNo: '6034',
+        customerName: 'Test Client',
+        grade: 'SA213 T12',
+        sizeOd: 69.85,
+        sizeWt: 14.1,
+        avgLength: 3.34,
+        pcs: 3,
+        mtr: 10.02,
+        mt: 0.19,
+        remarks: '[LOT: 426110177]',
+        createdAt: '2026-12-03T03:49:54Z',
+      },
+    ];
+
+    const diversions = [
+      {
+        id: 'div-hb-1',
+        source_wo_id: 'wo-6034',
+        target_wo_id: '00000000-0000-0000-0000-00000000000b',
+        diverted_qty: 133.6,
+        work_center: 'VDI',
+        status: 'APPROVED',
+        reason: '[FROM_STAGE: VDI] [TO_STAGE: HOLLOW_BANK] [PCS: 40] Diverted to Hollow Bank: HB-20261202-121239944 ([LOT: 426100541])',
+      },
+    ];
+
+    const hollowBank = [
+      {
+        id: 'hb-1',
+        lot_no: 'HB-20261202-121239944',
+        source_wo_id: 'wo-6034',
+        source_stage_code: 'VDI',
+        pcs: 40,
+        total_meters: 133.6,
+        remarks: 'From Mill Rejection (VDI Inspection): [LOT: 426100541]',
+      },
+    ];
+
+    const reconciled = applyDiversionsToMillRejections(entries, diversions, hollowBank);
+    const active = reconciled.filter((r) => !r.isDiverted);
+    expect(active.map((r) => r.id)).toEqual(['qc-sal-1', 'qc-sal-3']);
+    expect(active[0].remainingPcs).toBe(16);
+    expect(active[1].remainingPcs).toBe(3);
+  });
 });

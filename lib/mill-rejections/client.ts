@@ -68,10 +68,13 @@ export function applyDiversionsToMillRejections(
   diversions: any[] = [],
   hollowBankEntries: any[] = []
 ): MillRejectionEntry[] {
-  // Track remaining allocated pools per (woId + '_' + stageCode)
+  // Track remaining allocated pools per (woId + '_' + stageCode) for untagged diversions
   const stagePools = new Map<string, { pcs: number; mtr: number }>();
-  // Also track exact lot matches
+  // Track exact lot matches for lot-tagged diversions
   const lotPools = new Map<string, { pcs: number; mtr: number }>();
+  // Track Hollow Bank lot numbers / totals already covered by diversion_plans to prevent double-counting
+  const coveredHbLots = new Set<string>();
+  const divToHbByStage = new Map<string, { pcs: number; mtr: number }>();
 
   // Populate diversion pools from approved salvage/rejection/hollow-bank diversion_plans only
   // (never deduct prime material reallocations from VDI Salvage or mill rejection rows)
@@ -80,8 +83,9 @@ export function applyDiversionsToMillRejections(
     const woId = d.source_wo_id || d.source_work_order_id;
     if (!woId) return;
     const reasonStr = String(d.reason || d.remarks || '');
-    const { sourceStage } = parseDivStages(d);
-    const key = `${woId}_${sourceStage.toUpperCase()}`;
+    const { sourceStage, targetStage } = parseDivStages(d);
+    const normStage = sourceStage.toUpperCase() === 'VDI_SALVAGE' ? 'VDI' : sourceStage.toUpperCase();
+    const key = `${woId}_${normStage}`;
     const dQty = Number(d.diverted_qty ?? d.diverted_mtr ?? 0);
 
     let pcs = 0;
@@ -94,7 +98,20 @@ export function applyDiversionsToMillRejections(
       }
     }
 
-    // Check if reason has a lot tag, e.g. [LOT: 426100249]
+    const hbLotMatch = reasonStr.match(/HB-\d{8}-\d+/i);
+    if (hbLotMatch) {
+      coveredHbLots.add(`${woId}_${hbLotMatch[0].toUpperCase()}`);
+    }
+    const targetId = d.target_wo_id || d.target_work_order_id;
+    if (targetId === HOLLOW_BANK_WO_ID || targetStage === 'HOLLOW_BANK') {
+      const curHb = divToHbByStage.get(key) || { pcs: 0, mtr: 0 };
+      divToHbByStage.set(key, {
+        pcs: curHb.pcs + pcs,
+        mtr: curHb.mtr + dQty,
+      });
+    }
+
+    // Check if reason has a heat lot tag, e.g. [LOT: 426100249]
     const lotMatch = reasonStr.match(/\[LOT:\s*([^\]]+)\]/i);
     if (lotMatch) {
       const lotKey = `${woId}_${lotMatch[1].trim()}`;
@@ -103,60 +120,52 @@ export function applyDiversionsToMillRejections(
         pcs: curLot.pcs + (pcs || (dQty > 0 ? Math.round(dQty / 6.0) : 0)),
         mtr: curLot.mtr + dQty,
       });
+    } else {
+      const cur = stagePools.get(key) || { pcs: 0, mtr: 0 };
+      stagePools.set(key, {
+        pcs: cur.pcs + pcs,
+        mtr: cur.mtr + dQty,
+      });
     }
-
-    const cur = stagePools.get(key) || { pcs: 0, mtr: 0 };
-    stagePools.set(key, {
-      pcs: cur.pcs + pcs,
-      mtr: cur.mtr + dQty,
-    });
   });
 
-  // Also factor in hollow bank entries to deduct banked material from salvage/rejections
+  // Factor in direct hollow_bank_inventory entries ONLY if not already covered by diversion_plans
   (hollowBankEntries || []).forEach((hb) => {
     const woId = hb.source_wo_id;
     if (!woId) return;
-    const stageCode = (hb.source_stage_code || 'VDI').toUpperCase();
+    const rawStage = (hb.source_stage_code || 'VDI').toUpperCase();
+    const normStage = rawStage === 'VDI_SALVAGE' ? 'VDI' : rawStage;
     const hbPcs = Number(hb.pcs || 0);
     const hbMtr = Number(hb.total_meters || 0);
     if (hbPcs <= 0 && hbMtr <= 0) return;
 
+    const hbLotCode = hb.lot_no ? String(hb.lot_no).trim().toUpperCase() : '';
+    if (hbLotCode && coveredHbLots.has(`${woId}_${hbLotCode}`)) {
+      return;
+    }
+
+    const key = `${woId}_${normStage}`;
+    const divHb = divToHbByStage.get(key);
+    if (divHb && (divHb.pcs >= hbPcs || divHb.mtr >= hbMtr - 0.1)) {
+      divHb.pcs = Math.max(0, divHb.pcs - hbPcs);
+      divHb.mtr = Math.max(0, Number((divHb.mtr - hbMtr).toFixed(3)));
+      return;
+    }
+
     const remarks = String(hb.remarks || '');
     const lotMatch = remarks.match(/\[LOT:\s*([^\]]+)\]/i);
-    const effectiveLot = hb.lot_no || (lotMatch ? lotMatch[1].trim() : null);
-
-    // 1. If lot number is present in lot_no or remarks, register in lotPools
-    if (effectiveLot) {
-      const lotKey = `${woId}_${effectiveLot.trim()}`;
+    if (lotMatch) {
+      const lotKey = `${woId}_${lotMatch[1].trim()}`;
       const curLot = lotPools.get(lotKey) || { pcs: 0, mtr: 0 };
       lotPools.set(lotKey, {
         pcs: curLot.pcs + hbPcs,
         mtr: curLot.mtr + hbMtr,
       });
-    }
-
-    // 2. Add to stagePools for general stage deduction
-    const key = `${woId}_${stageCode}`;
-    const cur = stagePools.get(key) || { pcs: 0, mtr: 0 };
-    stagePools.set(key, {
-      pcs: cur.pcs + hbPcs,
-      mtr: cur.mtr + hbMtr,
-    });
-
-    // Also add to VDI / VDI_SALVAGE pool if banked from VDI
-    if (stageCode === 'VDI' || stageCode === 'VDI_SALVAGE') {
-      const vdiKey = `${woId}_VDI`;
-      const curVdi = stagePools.get(vdiKey) || { pcs: 0, mtr: 0 };
-      stagePools.set(vdiKey, {
-        pcs: curVdi.pcs + hbPcs,
-        mtr: curVdi.mtr + hbMtr,
-      });
-
-      const salKey = `${woId}_VDI_SALVAGE`;
-      const curSal = stagePools.get(salKey) || { pcs: 0, mtr: 0 };
-      stagePools.set(salKey, {
-        pcs: curSal.pcs + hbPcs,
-        mtr: curSal.mtr + hbMtr,
+    } else {
+      const cur = stagePools.get(key) || { pcs: 0, mtr: 0 };
+      stagePools.set(key, {
+        pcs: cur.pcs + hbPcs,
+        mtr: cur.mtr + hbMtr,
       });
     }
   });
@@ -263,7 +272,7 @@ export async function fetchMillRejectionsAndSalvage(
         .limit(10000),
       supabase
         .from('diversion_plans')
-        .select('id, source_wo_id, target_wo_id, diverted_qty, diverted_pcs, work_center, reason, diversion_date, created_at, status')
+        .select('id, source_wo_id, target_wo_id, diverted_qty, work_center, reason, diversion_date, created_at, status')
         .limit(10000),
       supabase
         .from('hollow_bank_inventory')
