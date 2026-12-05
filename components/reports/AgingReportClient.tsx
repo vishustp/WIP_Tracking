@@ -92,7 +92,7 @@ export default function AgingReportClient() {
       // 1. Live Production Queue Engine (100% unified with WIP Matrix & Production Stations)
       let queueLoaded = false;
       try {
-        const queueRes = await fetch(`/api/production/queue?all_stages=true&refresh=true&_t=${Date.now()}`);
+        const queueRes = await fetch(`/api/production/queue?all_stages=true&_t=${Date.now()}`);
         if (queueRes.ok) {
           const queueJson = await queueRes.json();
           if (queueJson?.success && Array.isArray(queueJson.data) && queueJson.data.length > 0) {

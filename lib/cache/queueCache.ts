@@ -23,7 +23,7 @@ export interface CachePayload {
 // In-memory cache shared across the Node server process
 let memoryCache: CachePayload | null = null;
 let cacheGeneration = 1;
-export const QUEUE_CACHE_TTL_MS = 60000; // 60s in-memory TTL
+export const QUEUE_CACHE_TTL_MS = 300000; // 5m in-memory TTL (invalidated on every write)
 
 export function getQueueCacheGeneration(): number {
   return cacheGeneration;

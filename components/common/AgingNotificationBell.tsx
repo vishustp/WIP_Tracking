@@ -91,7 +91,7 @@ export default function AgingNotificationBell({
       // 1. Live Production Queue Engine (100% unified with WIP Matrix, Stations & Aging Report)
       let queueLoaded = false;
       try {
-        const queueRes = await fetch(`/api/production/queue?all_stages=true&refresh=true&_t=${Date.now()}`);
+        const queueRes = await fetch(`/api/production/queue?all_stages=true&_t=${Date.now()}`);
         if (queueRes.ok) {
           const queueJson = await queueRes.json();
           if (queueJson?.success && Array.isArray(queueJson.data) && queueJson.data.length > 0) {
@@ -171,8 +171,12 @@ export default function AgingNotificationBell({
 
   useEffect(() => {
     loadAlerts();
-    // Refresh alerts periodically every 3 minutes
-    const interval = setInterval(loadAlerts, 3 * 60 * 1000);
+    // Refresh alerts periodically every 15 minutes when tab is visible
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        loadAlerts();
+      }
+    }, 15 * 60 * 1000);
     return () => clearInterval(interval);
   }, [loadAlerts]);
 

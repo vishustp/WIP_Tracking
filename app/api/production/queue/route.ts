@@ -68,7 +68,7 @@ export async function GET(req: NextRequest) {
     const targetStage = targetStages[0];
     const includeFeeder = searchParams.get("include_feeder") === "true" || searchParams.get("for_planning") === "true";
     const includeIpCutting = searchParams.get("include_ip_cutting") === "true";
-    const forceFresh = searchParams.has("nocache") || searchParams.has("refresh") || searchParams.has("_t");
+    const forceFresh = searchParams.has("nocache") || searchParams.has("refresh");
 
     if (forceFresh) {
       invalidateQueueCache();

@@ -241,7 +241,7 @@ export default function WorkOrderTrackingClient() {
 
       // Fetch canonical Queue API so Work Order Tracking stage WIP is 100% unified with Dashboard, WIP Matrix, and Production Entry
       try {
-        const qRes = await fetch('/api/production/queue?all_stages=true&refresh=true');
+        const qRes = await fetch(`/api/production/queue?all_stages=true&_t=${Date.now()}`);
         if (qRes.ok) {
           const qJson = await qRes.json();
           if (qJson?.success && Array.isArray(qJson.data)) {
