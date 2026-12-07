@@ -225,8 +225,8 @@ function getConsumedFromSource(d: any, avgLen: number): { mtr: number; pcs: numb
 }
 
 async function fetchWipSummary(supabase: ReturnType<typeof createClient>, id: string, wo: WO): Promise<WoWipSummary> {
-  // Query actual production logs, diversion plans, rolling plans, routes, and QC inspections
-  const [logsRes, divRes, plansRes, routesRes, qcRes, stageWipRes, stagesRes] = await Promise.all([
+  // Query actual production logs, diversion plans, rolling plans, routes, QC inspections, and canonical queue WIP
+  const [logsRes, divRes, plansRes, routesRes, qcRes, stageWipRes, stagesRes, queueRes] = await Promise.all([
     supabase
       .from('production_logs')
       .select('*, process_stages(stage_code, stage_name)')
@@ -254,7 +254,14 @@ async function fetchWipSummary(supabase: ReturnType<typeof createClient>, id: st
     supabase
       .from('process_stages')
       .select('*'),
+    fetch('/api/production/queue?all_stages=true').then((r) => (r.ok ? r.json() : null)).catch(() => null),
   ]);
+
+  const canonicalPipeline: any[] = (() => {
+    const rows: any[] = Array.isArray(queueRes?.data) ? queueRes.data : [];
+    const match = rows.find((r: any) => r.work_order_id === id || r.work_order_no === wo.work_order_no);
+    return Array.isArray(match?.work_centers_wip) ? match.work_centers_wip : [];
+  })();
 
   const logs = logsRes.data || [];
   const divs = divRes.data || [];
@@ -575,6 +582,27 @@ async function fetchWipSummary(supabase: ReturnType<typeof createClient>, id: st
       }
 
       // Rule 1 & Rule 4: Discrete piece governance.
+      // Sync physical in-process stage WIP with canonical /api/production/queue pipeline when available
+      // (guarantees 100% parity for piece-balanced stages like DRAW even after elongation/diversions).
+      if (sc !== 'ROLLING' && sc !== 'HOT_ROLLING' && canonicalPipeline.length > 0) {
+        const canStg = canonicalPipeline.find((c: any) => String(c.stage_code || '').toUpperCase() === sc);
+        if (sc === 'VDI') {
+          const canSal = canonicalPipeline.find((c: any) => String(c.stage_code || '').toUpperCase() === 'VDI_SALVAGE');
+          const totPcs = Number(canStg?.available_pcs || 0) + Number(canSal?.available_pcs || 0);
+          const totMtr = Number((Number(canStg?.available_mtr || 0) + Number(canSal?.available_mtr || 0)).toFixed(3));
+          const totMt = Number((Number(canStg?.available_mt || 0) + Number(canSal?.available_mt || 0)).toFixed(3));
+          if (totPcs > 0 || curWipPcs === 0) {
+            curWipPcs = totPcs;
+            curWipMtr = totMtr;
+            curWipMt = totMt > 0 ? totMt : curWipMtr * mtPerMtr;
+          }
+        } else if (canStg) {
+          curWipPcs = Number(canStg.available_pcs || 0);
+          curWipMtr = Number(canStg.available_mtr || 0);
+          curWipMt = Number(canStg.available_mt || 0) || curWipMtr * mtPerMtr;
+        }
+      }
+
       // If 0 pieces remain physically, phantom scrap meters cannot be diverted as prime stock.
       if (curWipPcs <= 0 && curWipMtr > 0 && avgLength > 0) {
         curWipPcs = Math.max(1, Math.round(curWipMtr / avgLength));
