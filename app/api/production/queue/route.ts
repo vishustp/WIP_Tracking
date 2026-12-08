@@ -632,6 +632,72 @@ export async function GET(req: NextRequest) {
       }, 0);
     };
 
+    const getEarliestStageDivTs = (wId: string, stageCode: string): number | null => {
+      const list = divsByTarget.get(wId);
+      if (!list) return null;
+      let minTs = Infinity;
+      for (const d of list) {
+        if (parseDivStages(d).targetStage !== stageCode) continue;
+        const rawTs = d.ppc_approved_at || d.created_at || d.diversion_date;
+        if (!rawTs) continue;
+        const ts = Date.parse(String(rawTs));
+        if (!Number.isNaN(ts) && ts < minTs) {
+          minTs = ts;
+        }
+      }
+      return Number.isFinite(minTs) ? minTs : null;
+    };
+
+    const getLogTs = (l: any): number => {
+      const raw = l?.created_at || l?.process_date;
+      if (!raw) return 0;
+      const ts = Date.parse(String(raw));
+      return Number.isNaN(ts) ? 0 : ts;
+    };
+
+    const calcDivertedStageAvailPcs = ({
+      wId,
+      stageCode,
+      baseIncomingPcs,
+      stageLogs,
+      totalStageOutAndRejPcs,
+      totalDownstreamConsumedPcs = 0,
+      divInPcs,
+      divOutPcs,
+      avgLen,
+      extraRejPcs = 0,
+    }: {
+      wId: string;
+      stageCode: string;
+      baseIncomingPcs: number;
+      stageLogs: any[];
+      totalStageOutAndRejPcs: number;
+      totalDownstreamConsumedPcs?: number;
+      divInPcs: number;
+      divOutPcs: number;
+      avgLen: number;
+      extraRejPcs?: number;
+    }): number => {
+      const totalConsumed = Math.max(totalStageOutAndRejPcs, totalDownstreamConsumedPcs) + extraRejPcs;
+      if (divInPcs <= 0) {
+        return Math.max(0, baseIncomingPcs - totalConsumed - divOutPcs);
+      }
+      const earliestDivTs = getEarliestStageDivTs(wId, stageCode);
+      if (earliestDivTs === null) {
+        return Math.max(0, baseIncomingPcs + divInPcs - totalConsumed - divOutPcs);
+      }
+      const preDivLogs = stageLogs.filter((l) => getLogTs(l) < earliestDivTs);
+      const postDivLogs = stageLogs.filter((l) => getLogTs(l) >= earliestDivTs);
+      const preDivStageOutAndRej = sumPcs(preDivLogs, avgLen) + sumRejPcs(preDivLogs, avgLen);
+      const postDivStageOutAndRej = sumPcs(postDivLogs, avgLen) + sumRejPcs(postDivLogs, avgLen);
+
+      // Pre-diversion unbacked output must not swallow newly diverted incoming material.
+      const preDivAvail = Math.max(0, baseIncomingPcs - preDivStageOutAndRej);
+      const unloggedDownstreamAfterDiv = Math.max(0, totalDownstreamConsumedPcs - preDivStageOutAndRej);
+      const postDivConsumed = Math.max(postDivStageOutAndRej, unloggedDownstreamAfterDiv) + extraRejPcs;
+      return Math.max(0, preDivAvail + divInPcs - postDivConsumed - divOutPcs);
+    };
+
     const getStageDivDetails = (wId: string, stageCode: string, fallbackTargetAvgLen: number = 6.0) => {
       const list = divsByTarget.get(wId);
       const matching = list ? list.filter((d: any) => parseDivStages(d).targetStage === stageCode) : [];
@@ -1386,10 +1452,17 @@ export async function GET(req: NextRequest) {
       // Hollow HT incoming: strictly from Rolling HTC OK!
       const isHhtRoute = isAlloy || routeCode.includes("ALLOY");
       const hhtRejDecl = getStageRejDecl(woId, "HOLLOW_HEAT_TREATMENT");
-      const hollowHtRemPcs = Math.max(
-        0,
-        rollHtcOkPcs + hhtDivInPcs + hhtStockIn.pcs - hollowHtOutPcs - hollowHtRejPcs - hhtDivOutPcs - hhtRejDecl.pcs
-      );
+      const hollowHtRemPcs = calcDivertedStageAvailPcs({
+        wId: woId,
+        stageCode: "HOLLOW_HEAT_TREATMENT",
+        baseIncomingPcs: rollHtcOkPcs + hhtStockIn.pcs,
+        stageLogs: hollowHtLogs,
+        totalStageOutAndRejPcs: hollowHtOutPcs + hollowHtRejPcs,
+        divInPcs: hhtDivInPcs,
+        divOutPcs: hhtDivOutPcs,
+        avgLen: effHhtAvg > 0 ? effHhtAvg : avgLength,
+        extraRejPcs: hhtRejDecl.pcs,
+      });
       const hollowHtRemMtr = effHhtAvg > 0
         ? Number((hollowHtRemPcs * effHhtAvg).toFixed(3))
         : Math.max(0, rollHtcOkMtr + hhtDivIn + hhtStockIn.mtr - hollowHtOutMtr - hollowHtRejMtr - hhtDivOut - hhtRejDecl.mtr);
@@ -1653,12 +1726,23 @@ export async function GET(req: NextRequest) {
       const drawStockOut = getStageStockGenOut(woId, "DRAW");
 
       let drawAvailPcs = isCds
-        ? Math.max(0, drawIncomingPcs + drawDivInPcs + drawStockIn.pcs - drawOutPcs - drawRejPcs - drawDivOutPcs)
+        ? calcDivertedStageAvailPcs({
+            wId: woId,
+            stageCode: "DRAW",
+            baseIncomingPcs: drawIncomingPcs + drawStockIn.pcs,
+            stageLogs: drawLogs,
+            totalStageOutAndRejPcs: drawOutPcs + drawRejPcs,
+            divInPcs: drawDivInPcs,
+            divOutPcs: drawDivOutPcs,
+            avgLen: avgLength,
+          })
         : 0;
       const effDrawLen = isIpCutting && ipCutLength > 0
         ? ipCutLength
         : (activeMhAvg > 0 ? activeMhAvg : (effMhAvg > 0 ? effMhAvg : (mhAvgLength > 0 ? mhAvgLength : avgLength)));
-      let drawAvailMtr = effDrawLen > 0 ? Number((drawAvailPcs * effDrawLen).toFixed(3)) : 0;
+      let drawAvailMtr = (drawIncomingPcs === 0 && drawStockIn.pcs === 0 && drawDivInPcs > 0 && drawDivIn > 0)
+        ? Number(((drawAvailPcs / drawDivInPcs) * drawDivIn).toFixed(3))
+        : (effDrawLen > 0 ? Number((drawAvailPcs * effDrawLen).toFixed(3)) : 0);
       let drawAvailMt = mtFromMtr(drawAvailMtr, mhOd > 0 ? mhOd : Number(wo.size_od || 0), mhWt > 0 ? mhWt : Number(wo.size_wt || 0));
 
       // 3.5 Pilger Stage Metrics (for SS_STEEL route)
@@ -1793,7 +1877,18 @@ export async function GET(req: NextRequest) {
       const htRejDecl = getStageRejDecl(woId, "HEAT_TREATMENT");
       const htDownstreamConsumedPcs = Math.max(loggedHtPcs, downstreamMotherPcs);
       let htAvailPcs = (isCds || isSsSteel)
-        ? Math.max(0, htIncomingPcs + htDivInPcs + htStockIn.pcs - htDownstreamConsumedPcs - htDivOutPcs - htRejDecl.pcs)
+        ? calcDivertedStageAvailPcs({
+            wId: woId,
+            stageCode: "HEAT_TREATMENT",
+            baseIncomingPcs: htIncomingPcs + htStockIn.pcs,
+            stageLogs: allHtLogsList,
+            totalStageOutAndRejPcs: loggedHtPcs,
+            totalDownstreamConsumedPcs: downstreamMotherPcs,
+            divInPcs: htDivInPcs,
+            divOutPcs: htDivOutPcs,
+            avgLen: avgLength,
+            extraRejPcs: htRejDecl.pcs,
+          })
         : 0;
       let htAvailMtr = avgLength > 0 ? Number((htAvailPcs * avgLength).toFixed(3)) : 0;
       let htAvailMt = mtFromMtr(htAvailMtr, Number(wo.size_od || 0), Number(wo.size_wt || 0));
@@ -1808,15 +1903,40 @@ export async function GET(req: NextRequest) {
         drawConsumedPcs = prevConsumed + Math.max(currConsumed, currDrawPcs + effDrawRej);
       }
       if (isCds) {
-        drawAvailPcs = Math.max(0, drawIncomingPcs + drawDivInPcs + drawStockIn.pcs - drawConsumedPcs - drawDivOutPcs);
-        drawAvailMtr = effDrawLen > 0 ? Number((drawAvailPcs * effDrawLen).toFixed(3)) : 0;
+        drawAvailPcs = isMultiCampaign
+          ? Math.max(0, drawIncomingPcs + drawDivInPcs + drawStockIn.pcs - drawConsumedPcs - drawDivOutPcs)
+          : calcDivertedStageAvailPcs({
+              wId: woId,
+              stageCode: "DRAW",
+              baseIncomingPcs: drawIncomingPcs + drawStockIn.pcs,
+              stageLogs: drawLogs,
+              totalStageOutAndRejPcs: drawOutPcs + drawRejPcs,
+              totalDownstreamConsumedPcs: drawDownstreamConsumedPcs,
+              divInPcs: drawDivInPcs,
+              divOutPcs: drawDivOutPcs,
+              avgLen: avgLength,
+              extraRejPcs: Math.max(0, drawRejDecl.pcs - drawRejPcs),
+            });
+        drawAvailMtr = (drawIncomingPcs === 0 && drawStockIn.pcs === 0 && drawDivInPcs > 0 && drawDivIn > 0)
+          ? Number(((drawAvailPcs / drawDivInPcs) * drawDivIn).toFixed(3))
+          : (effDrawLen > 0 ? Number((drawAvailPcs * effDrawLen).toFixed(3)) : 0);
         drawAvailMt = mtFromMtr(drawAvailMtr, mhOd > 0 ? mhOd : Number(wo.size_od || 0), mhWt > 0 ? mhWt : Number(wo.size_wt || 0));
       }
 
       // Apply rejection declarations to Pilger availability (Rule 1 & Rule 2: Preceding Stage OK - Current Stage OK)
       const pilgerRejDecl = getStageRejDecl(woId, "PILGER");
       if (isSsSteel) {
-        pilgerAvailPcs = Math.max(0, pilgerIncomingPcs + pilgerDivInPcs + pilgerStockIn.pcs - (pilgerOutPcs + pilgerRejPcs) - pilgerDivOutPcs - pilgerRejDecl.pcs);
+        pilgerAvailPcs = calcDivertedStageAvailPcs({
+          wId: woId,
+          stageCode: "PILGER",
+          baseIncomingPcs: pilgerIncomingPcs + pilgerStockIn.pcs,
+          stageLogs: pilgerLogs,
+          totalStageOutAndRejPcs: pilgerOutPcs + pilgerRejPcs,
+          divInPcs: pilgerDivInPcs,
+          divOutPcs: pilgerDivOutPcs,
+          avgLen: avgLength,
+          extraRejPcs: pilgerRejDecl.pcs,
+        });
         pilgerAvailMtr = effPilgerLen > 0 ? Number((pilgerAvailPcs * effPilgerLen).toFixed(3)) : 0;
         pilgerAvailMt = mtFromMtr(pilgerAvailMtr, mhOd > 0 ? mhOd : Number(wo.size_od || 0), mhWt > 0 ? mhWt : Number(wo.size_wt || 0));
       }
