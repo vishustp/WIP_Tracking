@@ -25,7 +25,7 @@ interface DashboardCachePayload {
 }
 
 let dashboardCache: DashboardCachePayload | null = null;
-const DASHBOARD_CACHE_TTL_MS = 60000; // 60s fast in-memory cache
+const DASHBOARD_CACHE_TTL_MS = 300000; // 5m in-memory TTL (invalidated immediately on writes via cacheGeneration)
 
 /**
  * Helper to fetch production logs overcoming the 1,000-row PostgREST default limit.
@@ -39,7 +39,7 @@ async function fetchAllDashboardProductionLogs(client: any): Promise<{ data: any
   while (from < MAX_LOGS) {
     const { data, error } = await client
       .from('production_logs')
-      .select('id,work_order_id,stage_id,output_qty,rejection_qty,remarks,process_date,created_at,created_by,process_stages(stage_code,stage_name)')
+      .select('id,work_order_id,stage_id,output_qty,rejection_qty,remarks,process_date,created_at,created_by')
       .order('created_at', { ascending: false })
       .range(from, from + PAGE_SIZE - 1);
     if (error) {
@@ -146,9 +146,18 @@ export default async function Dashboard() {
     const hollowBankLots = getVal<any[]>(10, []);
 
     const stageIdToCodeMap = new Map<string, string>();
+    const stageByIdMap = new Map<string, { stage_code: string; stage_name: string }>();
     processStages.forEach((s: any) => {
-      if (s.id && s.stage_code) stageIdToCodeMap.set(s.id, s.stage_code);
+      if (s.id && s.stage_code) {
+        stageIdToCodeMap.set(s.id, s.stage_code);
+        stageByIdMap.set(s.id, { stage_code: s.stage_code, stage_name: s.stage_name || s.stage_code });
+      }
     });
+    for (const pl of productionLogs) {
+      if (!pl.process_stages && pl.stage_id) {
+        pl.process_stages = stageByIdMap.get(pl.stage_id) || null;
+      }
+    }
     const woMap = new Map(workOrders.map((w: any) => [w.id, w]));
 
     // Build user mapping for operators

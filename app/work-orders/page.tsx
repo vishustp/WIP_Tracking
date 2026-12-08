@@ -181,19 +181,39 @@ export default function WorkOrders() {
       if (!showClosed && archivedIds.size > 0 && archivedIds.size <= 150) {
         woQuery = woQuery.not('id', 'in', `(${Array.from(archivedIds).join(',')})`);
       }
-      const [{ data, error }, { data: wipData }] = await Promise.all([
+      const [{ data, error }, queueRes] = await Promise.all([
         woQuery,
-        s.from('vw_route_stage_wip').select('*').limit(5000),
+        fetch('/api/production/queue?all_stages=true').then((r) => (r.ok ? r.json() : null)).catch(() => null),
       ]);
 
       if (error) throw new Error(error.message);
       const rawRows = (data ?? []) as WO[];
       setRows(!showClosed && archivedIds.size > 0 ? rawRows.filter((r) => !archivedIds.has(r.id)) : rawRows);
 
-      const activeWip = wipData ?? [];
-      if (activeWip) {
+      let activeWip: WipStage[] = [];
+      if (queueRes?.success && Array.isArray(queueRes.data)) {
+        activeWip = queueRes.data.map((r: any) => ({
+          work_order_id: r.work_order_id || r.id,
+          work_order_no: r.work_order_no,
+          stage_code: (r.stage_code || '').toUpperCase(),
+          stage_name: r.stage_name || r.stage_code,
+          sequence_no: Number(r.sequence_no || 0),
+          route_code: r.route_code || 'CDS',
+          route_name: r.route_name || 'Standard CDS',
+          current_wip: Number(r.ready_mtr ?? r.current_wip ?? 0),
+          current_wip_pcs: Math.round(Number(r.ready_pcs ?? r.current_wip_pcs ?? 0)),
+        }));
+      } else {
+        const { data: wipData } = await s
+          .from('vw_route_stage_wip')
+          .select('work_order_id,work_order_no,stage_code,stage_name,sequence_no,route_code,route_name,current_wip,current_wip_pcs')
+          .gt('current_wip', 0)
+          .limit(5000);
+        activeWip = (wipData ?? []) as WipStage[];
+      }
+      if (activeWip.length > 0) {
         const map: Record<string, WipStage[]> = {};
-        (activeWip as WipStage[]).forEach((item) => {
+        activeWip.forEach((item) => {
           if (item.work_order_no) {
             if (!map[item.work_order_no]) map[item.work_order_no] = [];
             map[item.work_order_no].push(item);
@@ -204,6 +224,8 @@ export default function WorkOrders() {
           }
         });
         setWipMap(map);
+      } else {
+        setWipMap({});
       }
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Failed to load work orders.');

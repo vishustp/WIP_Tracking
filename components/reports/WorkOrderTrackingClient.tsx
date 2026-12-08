@@ -210,7 +210,7 @@ export default function WorkOrderTrackingClient() {
         while (true) {
           const { data, error } = await supabase
             .from('production_logs')
-            .select('*, process_stages(stage_code, stage_name)')
+            .select('id, work_order_id, stage_id, process_date, output_qty, output_pcs, rejection_qty, rejection_pcs, htc_ok, htc_ok_pcs, heat_lot_no, remarks, created_at')
             .order('created_at', { ascending: false })
             .range(from, from + PAGE_SIZE - 1);
           if (error || !data || data.length === 0) break;
@@ -233,13 +233,21 @@ export default function WorkOrderTrackingClient() {
         woQuery = woQuery.not('id', 'in', `(${Array.from(archivedIds).join(',')})`);
       }
 
-      const [woRes, plansRes, wipRes, logsRes, routesRes, qcRes, divsRes, rejDeclRes] = await Promise.all([
+      const [woRes, plansRes, queueRes, logsRes, routesRes, stagesRes, qcRes, divsRes, rejDeclRes] = await Promise.all([
         woQuery,
-        supabase.from('rolling_plans').select('*').not('status', 'is', null).order('created_at', { ascending: false }),
-        supabase.from('vw_route_stage_wip').select('*'),
+        supabase
+          .from('rolling_plans')
+          .select('id, plan_no, work_order_id, process_route_id, planned_qty, multiple, mh_od, mh_wt, mh_l1, mh_l2, planned_rolling_date, status, created_at')
+          .not('status', 'is', null)
+          .order('created_at', { ascending: false }),
+        fetch(`/api/production/queue?all_stages=true${showClosed ? '&include_closed=true' : ''}`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         fetchAllProductionLogs(),
         supabase.from('process_routes').select('id, route_code, route_name'),
-        supabase.from('qc_inspections').select('*').order('inspection_date', { ascending: false }),
+        supabase.from('process_stages').select('id, stage_code, stage_name'),
+        supabase
+          .from('qc_inspections')
+          .select('id, work_order_id, inspection_date, inspected_pcs, inspected_mtr, vdi_ok_pcs, vdi_ok_mtr, vdi_salvage_pcs, vdi_salvage_mtr, vdi_rejection_pcs, vdi_rejection_mtr, remarks, created_at')
+          .order('inspection_date', { ascending: false }),
         supabase.from('diversion_plans').select('id, source_wo_id, target_wo_id, diverted_qty, work_center, multiple, reason, status'),
         supabase.from('rejection_declarations').select('id, work_order_id, work_center, rejected_pcs, rejected_mtr, qc_verified_pcs, qc_verified_mtr, ppc_approved_pcs, ppc_approved_mtr, status').eq('status', 'APPROVED'),
       ]);
@@ -248,27 +256,41 @@ export default function WorkOrderTrackingClient() {
         setWorkOrders(!showClosed && archivedIds.size > 0 ? woRes.data.filter((w: any) => !archivedIds.has(w.id)) : woRes.data);
       }
       if (plansRes.data) setRollingPlans(plansRes.data);
-      if (wipRes.data) setStageWip(wipRes.data);
       if (routesRes?.data) setProcessRoutes(routesRes.data);
       if (qcRes?.data) setQcInspections(qcRes.data);
       if (divsRes?.data) setDiversionPlans(divsRes.data);
       if (rejDeclRes?.data) setRejectionDeclarations(rejDeclRes.data);
 
-      // Fetch canonical Queue API so Work Order Tracking stage WIP is 100% unified with Dashboard, WIP Matrix, and Production Entry
-      try {
-        const qRes = await fetch(`/api/production/queue?all_stages=true${showClosed ? '&include_closed=true' : ''}&_t=${Date.now()}`);
-        if (qRes.ok) {
-          const qJson = await qRes.json();
-          if (qJson?.success && Array.isArray(qJson.data)) {
-            setCanonicalQueueRows(qJson.data);
-          }
-        }
-      } catch (err) {
-        console.warn('[WorkOrderTracking] Could not load canonical queue:', err);
+      const stageById = new Map<string, { stage_code: string; stage_name: string }>();
+      (stagesRes?.data || []).forEach((st: any) => {
+        if (st.id) stageById.set(st.id, { stage_code: st.stage_code || '', stage_name: st.stage_name || '' });
+      });
+
+      if (queueRes?.success && Array.isArray(queueRes.data)) {
+        setCanonicalQueueRows(queueRes.data);
+        setStageWip(
+          queueRes.data.map((r: any) => ({
+            work_order_id: r.work_order_id || r.id,
+            work_order_no: r.work_order_no,
+            stage_code: r.stage_code,
+            stage_name: r.stage_name,
+            route_code: r.route_code,
+            route_name: r.route_name,
+            current_wip: Number(r.ready_mtr ?? r.current_wip ?? 0),
+            current_wip_pcs: Math.round(Number(r.ready_pcs ?? r.current_wip_pcs ?? 0)),
+          }))
+        );
+      } else {
+        const wipFallback = await supabase
+          .from('vw_route_stage_wip')
+          .select('work_order_id, work_order_no, stage_code, stage_name, route_code, route_name, current_wip, current_wip_pcs')
+          .gt('current_wip', 0);
+        if (wipFallback.data) setStageWip(wipFallback.data);
       }
 
       if (logsRes.data) {
         const mappedLogs: ProductionLog[] = logsRes.data.map((l: any) => {
+          const stInfo = stageById.get(l.stage_id);
           const pcsMatch = l.remarks ? l.remarks.match(/\[PCS:\s*(\d+)\]/i) || l.remarks.match(/PCS:\s*(\d+)/i) : null;
           const parsedPcs = pcsMatch ? parseInt(pcsMatch[1], 10) : 0;
           const rejPcsMatch = l.remarks ? l.remarks.match(/\[REJ_PCS:\s*(\d+)\]/i) || l.remarks.match(/REJ_PCS:\s*(\d+)/i) : null;
@@ -276,12 +298,12 @@ export default function WorkOrderTrackingClient() {
           return {
             id: l.id,
             work_order_id: l.work_order_id,
-            stage_code: l.process_stages?.stage_code || '',
-            stage_name: l.process_stages?.stage_name || '',
-            shift_date: l.shift_date || l.created_at?.slice(0, 10),
-            shift: l.shift || null,
-            heat_no: l.heat_no || null,
-            lot_no: l.lot_no || null,
+            stage_code: stInfo?.stage_code || '',
+            stage_name: stInfo?.stage_name || '',
+            shift_date: l.process_date || l.created_at?.slice(0, 10),
+            shift: null,
+            heat_no: l.heat_lot_no || null,
+            lot_no: l.heat_lot_no || null,
             output_qty: Number(l.output_qty || 0),
             output_pcs: Number(l.output_pcs || parsedPcs || 0),
             rejection_qty: Number(l.rejection_qty || 0),

@@ -184,7 +184,7 @@ export default function WorkCenterProductionReportClient() {
       const s = createClient();
       const routeArg = selectedRoute === 'ALL' ? null : selectedRoute;
 
-      const [prodRes, woRes, routeRes, qcRes, wipRes] = await Promise.all([
+      const [prodRes, woRes, routeRes, qcRes, queueRes] = await Promise.all([
         s.rpc('get_production_entries', {
           p_search: debouncedSearch.trim() || null,
           p_stage_code: null, // query all stages for seamless preceding-stage balancing and instant tab switching
@@ -199,13 +199,33 @@ export default function WorkCenterProductionReportClient() {
           .select('id, work_order_no, customer_name, grade, specification, size_od, size_wt, l1, l2')
           .limit(5000),
         s.from('process_routes').select('id, route_code, route_name').eq('active', true),
-        s.from('qc_inspections').select('*').order('created_at', { ascending: false }).limit(2500),
-        s.from('vw_route_stage_wip').select('*'),
+        s
+          .from('qc_inspections')
+          .select('id, work_order_id, inspection_date, created_at, remarks, inspected_pcs, inspected_mtr, vdi_ok_pcs, vdi_ok_mtr, vdi_rejection_pcs, vdi_rejection_mtr, vdi_salvage_pcs, vdi_salvage_mtr')
+          .order('created_at', { ascending: false })
+          .limit(2500),
+        fetch('/api/production/queue?all_stages=true').then((r) => (r.ok ? r.json() : null)).catch(() => null),
       ]);
 
-      if (wipRes?.data) {
-        setWipData(wipRes.data);
+      let resolvedWipRows: any[] = [];
+      if (queueRes?.success && Array.isArray(queueRes.data)) {
+        resolvedWipRows = queueRes.data.map((r: any) => ({
+          work_order_id: r.work_order_id || r.id,
+          work_order_no: r.work_order_no,
+          stage_code: (r.stage_code || '').toUpperCase(),
+          route_code: r.route_code || 'CDS',
+          current_wip: Number(r.ready_mtr ?? r.current_wip ?? 0),
+          current_wip_pcs: Math.round(Number(r.ready_pcs ?? r.current_wip_pcs ?? 0)),
+          current_wip_mt: Number(r.ready_mt ?? r.available_mt ?? 0),
+        }));
+      } else {
+        const wipFallback = await s
+          .from('vw_route_stage_wip')
+          .select('work_order_id, work_order_no, stage_code, route_code, current_wip, current_wip_pcs, current_wip_mt')
+          .gt('current_wip', 0);
+        resolvedWipRows = wipFallback.data || [];
       }
+      setWipData(resolvedWipRows);
 
       if (routeRes?.data) {
         setRoutesList(routeRes.data);
@@ -468,7 +488,7 @@ export default function WorkCenterProductionReportClient() {
 
           const routeId = q.process_route_id || plan?.process_route_id;
           const routeInfo = routeId ? routeMap.get(routeId) : null;
-          const wipRow = (wipRes?.data || []).find((w: any) => w.work_order_id === q.work_order_id);
+          const wipRow = resolvedWipRows.find((w: any) => w.work_order_id === q.work_order_id);
           const routeCode = routeInfo?.route_code || wipRow?.route_code || 'HFS';
           if (selectedRoute !== 'ALL' && routeCode !== selectedRoute) return;
 
