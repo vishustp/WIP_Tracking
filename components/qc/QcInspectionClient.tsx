@@ -140,13 +140,12 @@ export default function QcInspectionClient() {
         return { data: all };
       };
 
-      const [woRes, logsRes, qcRes, stagesRes, routesRes, plansRes, divsRes, hbRes, vdiQueueRes, salvageQueueRes] = await Promise.all([
-        supabase.from('work_orders').select('*').order('created_at', { ascending: false }),
-        fetchAllLogs(),
+      const [woRes, qcRes, stagesRes, routesRes, plansLiteRes, divsRes, hbRes, vdiQueueRes, salvageQueueRes] = await Promise.all([
+        supabase.from('work_orders').select('id, work_order_no, customer_name, grade, specification, size_od, size_wt, l1, l2, ordered_qty_pcs, ordered_qty_mtr, balance_qty_pcs, balance_qty_mtr, status, excel_completed').order('created_at', { ascending: false }),
         supabase.from('qc_inspections').select('*').order('created_at', { ascending: false }),
-        supabase.from('process_stages').select('*'),
+        supabase.from('process_stages').select('id, stage_code, stage_name'),
         supabase.from('process_routes').select('id, route_code, route_name'),
-        supabase.from('rolling_plans').select('*').not('status', 'is', null),
+        supabase.from('rolling_plans').select('id, work_order_id, plan_no, process_route_id, multiple').not('status', 'is', null),
         supabase.from('diversion_plans').select('id, source_wo_id, target_wo_id, diverted_qty, work_center, reason, status'),
         supabase.from('hollow_bank_inventory').select('id, source_wo_id, source_stage_code, pcs, total_meters'),
         fetch(`/api/production/queue?stage=VDI&_t=${Date.now()}`, { cache: 'no-store' })
@@ -157,8 +156,22 @@ export default function QcInspectionClient() {
           .catch(() => null),
       ]);
 
-      setServerVdiRows(Array.isArray(vdiQueueRes?.data) ? vdiQueueRes.data : null);
-      setServerSalvageRows(Array.isArray(salvageQueueRes?.data) ? salvageQueueRes.data : null);
+      const hasServerVdi = Array.isArray(vdiQueueRes?.data);
+      const hasServerSalvage = Array.isArray(salvageQueueRes?.data);
+      setServerVdiRows(hasServerVdi ? vdiQueueRes.data : null);
+      setServerSalvageRows(hasServerSalvage ? salvageQueueRes.data : null);
+
+      // Only run heavy full-table fallback queries if server Queue API did not respond
+      let logsRes: { data: ProductionLog[] | null } = { data: [] };
+      let plansRes: { data: any[] | null } = { data: plansLiteRes.data };
+      if (!hasServerVdi || !hasServerSalvage) {
+        const [fallbackLogs, fallbackPlans] = await Promise.all([
+          fetchAllLogs(),
+          supabase.from('rolling_plans').select('*').not('status', 'is', null),
+        ]);
+        logsRes = fallbackLogs;
+        plansRes = fallbackPlans;
+      }
 
       if (woRes.data) {
         const nonHollowWos = (woRes.data as WorkOrder[]).filter((w) => !isHollowBankOrder(w));

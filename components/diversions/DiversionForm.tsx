@@ -238,6 +238,7 @@ async function fetchWipSummary(supabase: ReturnType<typeof createClient>, id: st
     supabase
       .from('rolling_plans')
       .select('*')
+      .or(`work_order_id.eq.${id},status.ilike.%${wo.work_order_no}%`)
       .not('status', 'is', null),
     supabase
       .from('process_routes')

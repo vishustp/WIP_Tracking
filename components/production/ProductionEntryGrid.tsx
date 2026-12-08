@@ -149,6 +149,7 @@ export default function ProductionEntryGrid({ initialStage }: ProductionEntryGri
   // Factory-wide WIP and child order tracking
   const loadFactoryWip = useCallback(async () => {
     try {
+      let queueOk = false;
       try {
         const qRes = await fetch(`/api/production/queue?stage=${stage}&_t=${Date.now()}`, {
           cache: 'no-store',
@@ -158,10 +159,44 @@ export default function ProductionEntryGrid({ initialStage }: ProductionEntryGri
           const json = await qRes.json();
           if (Array.isArray(json?.summary)) {
             setServerSummary(json.summary);
+            queueOk = true;
+          }
+          if (Array.isArray(json?.data)) {
+            const mhMap = new Map<string, { mh_od?: number | null; mh_wt?: number | null; mh_l1?: number | null; mh_l2?: number | null; mh_avg_length?: number | null }>();
+            const campaignChildMap = new Map<string, any[]>();
+            const cIds = new Set<string>();
+            for (const r of json.data) {
+              const mhEntry = {
+                mh_od: r.mh_od ?? null,
+                mh_wt: r.mh_wt ?? null,
+                mh_l1: r.mh_l1 ?? null,
+                mh_l2: r.mh_l2 ?? null,
+                mh_avg_length: r.mh_avg_length ?? null,
+              };
+              if (r.work_order_id) mhMap.set(r.work_order_id, mhEntry);
+              if (r.work_order_no) mhMap.set(String(r.work_order_no).trim(), mhEntry);
+              if (Array.isArray(r.child_work_orders) && r.child_work_orders.length > 0) {
+                if (r.work_order_id) campaignChildMap.set(r.work_order_id, r.child_work_orders);
+                if (r.work_order_no) campaignChildMap.set(String(r.work_order_no).trim(), r.child_work_orders);
+                if (r.plan_id) campaignChildMap.set(r.plan_id, r.child_work_orders);
+                if (r.plan_no) campaignChildMap.set(String(r.plan_no).trim(), r.child_work_orders);
+                for (const c of r.child_work_orders) {
+                  const cId = c.work_order_id || c.id;
+                  if (cId) cIds.add(cId);
+                }
+              }
+            }
+            setPlanMhMap(mhMap);
+            setCampaignChildOrdersMap(campaignChildMap);
+            setChildWoIds(cIds);
           }
         }
       } catch {
         // ignore
+      }
+
+      if (queueOk) {
+        return;
       }
 
       const [wipRes, plansRes] = await Promise.all([
