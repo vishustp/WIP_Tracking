@@ -379,6 +379,24 @@ export function isUserAuthorizedForStage(user: AppUserProfile | null | undefined
   if (!user) return false;
   if (user.group === 'admin' || user.group === 'super_user') return true;
 
+  const customPerms = user.permissions;
+  if (customPerms) {
+    const stagePermKey = STAGE_TO_PERMISSION_KEY[stageCode];
+    if (stagePermKey && customPerms[stagePermKey] === 'edit') return true;
+    if (
+      (stageCode === 'BAND_SAW' || stageCode === 'IP_CUTTING' || stageCode === 'FINISHING') &&
+      (customPerms.production_band_saw === 'edit' || customPerms.production_finishing === 'edit')
+    ) {
+      return true;
+    }
+    if (
+      (stageCode === 'HOLLOW_HEAT_TREATMENT' || stageCode === 'HEAT_TREATMENT') &&
+      (customPerms.production_hollow_ht === 'edit' || customPerms.production_ht === 'edit')
+    ) {
+      return true;
+    }
+  }
+
   const userWc = user.work_center;
   const userDef = user.default_stage;
   const userAllowed = Array.isArray(user.allowed_stages) ? user.allowed_stages : [];
@@ -683,7 +701,7 @@ export function getFormAccess(
         mode: isAllowed ? 'full' : 'view_only',
         canSubmit: isAllowed,
         canEdit: isAllowed,
-        canDelete: isAllowed && (group === 'admin' || group === 'super_user' || user?.work_center === targetStage || user?.work_center === 'ALL'),
+        canDelete: isAllowed && (group === 'admin' || group === 'super_user' || isUserAuthorizedForStage(user, targetStage) || user?.work_center === 'ALL'),
         group,
         groupName: groupCfg.name,
         userWorkCenter: wc,

@@ -69,8 +69,8 @@ export default function BandSawCuttingClient() {
   const canOperateBandSaw = useMemo(() => {
     if (!currentUser) return false;
     if (currentUser.group === 'admin' || currentUser.group === 'super_user' || currentUser.role === 'admin') return true;
-    if (currentUser.work_center === 'BAND_SAW' || currentUser.work_center === 'FINISHING' || currentUser.work_center === 'ALL') return true;
-    if (currentUser.allowed_stages?.includes('BAND_SAW') || currentUser.allowed_stages?.includes('FINISHING')) return true;
+    if (currentUser.work_center === 'BAND_SAW' || currentUser.work_center === 'IP_CUTTING' || currentUser.work_center === 'FINISHING' || currentUser.work_center === 'ALL') return true;
+    if (currentUser.allowed_stages?.includes('BAND_SAW') || currentUser.allowed_stages?.includes('IP_CUTTING') || currentUser.allowed_stages?.includes('FINISHING')) return true;
     if (currentUser.permissions?.production_band_saw === 'edit' || currentUser.permissions?.production_finishing === 'edit') return true;
     return false;
   }, [currentUser]);

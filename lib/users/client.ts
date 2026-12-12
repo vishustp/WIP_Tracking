@@ -38,8 +38,8 @@ export function mapAppUser(row: any): AppUserProfile {
         stages = [...ALL_STAGES];
       } else if (wc === 'HOLLOW_HEAT_TREATMENT' || wc === 'HEAT_TREATMENT') {
         stages = ['HOLLOW_HEAT_TREATMENT', 'HEAT_TREATMENT'];
-      } else if (wc === 'BAND_SAW' || wc === 'FINISHING') {
-        stages = ['BAND_SAW', 'FINISHING'];
+      } else if (wc === 'BAND_SAW' || wc === 'IP_CUTTING' || wc === 'FINISHING') {
+        stages = ['BAND_SAW', 'IP_CUTTING', 'FINISHING'];
       } else {
         stages = [wc];
       }
@@ -49,11 +49,11 @@ export function mapAppUser(row: any): AppUserProfile {
       } else if (stages.includes('HEAT_TREATMENT') && !stages.includes('HOLLOW_HEAT_TREATMENT')) {
         stages.push('HOLLOW_HEAT_TREATMENT');
       }
-      // Business rule: Band Saw and Finishing operators have mutual permissions to work on both work centers
-      if (stages.includes('BAND_SAW') && !stages.includes('FINISHING')) {
-        stages.push('FINISHING');
-      } else if (stages.includes('FINISHING') && !stages.includes('BAND_SAW')) {
-        stages.push('BAND_SAW');
+      // Business rule: Band Saw (including IP Cutting) and Finishing operators have mutual permissions
+      if (stages.includes('BAND_SAW') || stages.includes('IP_CUTTING') || stages.includes('FINISHING')) {
+        if (!stages.includes('BAND_SAW')) stages.push('BAND_SAW');
+        if (!stages.includes('IP_CUTTING')) stages.push('IP_CUTTING');
+        if (!stages.includes('FINISHING')) stages.push('FINISHING');
       }
       return stages;
     })(),
